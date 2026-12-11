@@ -3,5 +3,8 @@ __pycache__/
 *.pyo
 *.pyd
 analyses/bu*.py
-docs/
+docs/*
+!docs/cleanup_checklist.json
+!docs/output_migration_plan.md
+!docs/output_table_format.md
 examples/

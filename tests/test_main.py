@@ -1,44 +1,44 @@
-import json
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 
-import main
+
+MAIN = Path(__file__).resolve().parents[1] / "main.py"
 
 
 class MainTests(unittest.TestCase):
-    def test_available_analyses_include_dacf(self):
-        self.assertTrue(any(entry[0] == "a" and entry[1] == "dacf" for entry in main.AVAILABLE_ANALYSES))
-
-    def test_available_analyses_include_idcf(self):
-        self.assertTrue(any(entry[0] == "a" and entry[1] == "idcf" for entry in main.AVAILABLE_ANALYSES))
-
-    def test_available_analyses_include_perc(self):
-        self.assertTrue(any(entry[0] == "a" and entry[1] == "perc" for entry in main.AVAILABLE_ANALYSES))
-
-    def test_available_analyses_do_not_include_percolation(self):
-        self.assertFalse(any(entry[0] == "a" and entry[1] == "percolation" for entry in main.AVAILABLE_ANALYSES))
-
-    def test_available_analyses_do_not_include_dacf_nn(self):
-        self.assertFalse(any(entry[0] == "a" and entry[1] == "dacf_nn" for entry in main.AVAILABLE_ANALYSES))
-
-    def test_load_output_defaults_reads_force_setting(self):
+    def test_default_cli_rejects_beta_choice_and_runs_density(self):
         with tempfile.TemporaryDirectory() as tmp:
-            config_path = Path(tmp) / "config.json"
-            config_path.write_text(json.dumps({"OUTPUT_FORCE_DEFAULT": True}), encoding="utf-8")
+            path = Path(tmp)
+            trajectory = path / "oxygen.XYZ"
+            trajectory.write_text("1\noxygen\nO 1 1 1\n", encoding="utf-8")
+            answers = path / "answers.txt"
+            answers.write_text(
+                "10\n10\n10\nn\ny\nptnc\ndens\nz\n5\nn\nn\n1\n1\n1\n", encoding="utf-8"
+            )
+            output = path / "results"
 
-            defaults = main._load_output_defaults(config_path)
+            run = subprocess.run(
+                [sys.executable, "-B", str(MAIN), str(trajectory), "-i", str(answers), "-o", str(output)],
+                capture_output=True, text=True, timeout=30,
+            )
 
-        self.assertEqual(defaults, {"force_overwrite": True})
+            self.assertEqual(run.returncode, 0, run.stderr)
+            table, = output.glob("*.csv")
+            rows = table.read_text(encoding="utf-8").splitlines()[1:]
+            self.assertEqual(sum(float(row.split(";")[1]) for row in rows), 1.0)
 
-    def test_load_output_defaults_falls_back_when_config_is_missing(self):
+    def test_beta_cli_warns_when_selecting_event_conditioned_analysis(self):
         with tempfile.TemporaryDirectory() as tmp:
-            config_path = Path(tmp) / "missing.json"
+            path = Path(tmp)
+            trajectory = path / "oxygen.xyz"
+            trajectory.write_text("1\noxygen\nO 1 1 1\n", encoding="utf-8")
+            run = subprocess.run(
+                [sys.executable, "-B", str(MAIN), str(trajectory), "--beta", "-o", tmp],
+                input="10\n10\n10\nn\ny\nptnc\n", capture_output=True, text=True, timeout=30,
+            )
 
-            defaults = main._load_output_defaults(config_path)
-
-        self.assertEqual(defaults, {"force_overwrite": False})
-
-
-if __name__ == "__main__":
-    unittest.main()
+            self.assertIn("OH- + H2O", run.stdout)
+            self.assertIn("Input interrupted", run.stderr)

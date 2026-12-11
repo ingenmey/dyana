@@ -8,7 +8,7 @@ from scipy.spatial import cKDTree
 
 from analyses.common.base_analysis import BaseAnalysis
 from io_support.console import console
-from io_support.output_writer import build_output_filename, format_selection, format_selection_group, write_table
+from io_support.output_writer import compound_tokens, selection_name, write_table
 
 
 @dataclass(frozen=True)
@@ -78,8 +78,6 @@ class _ResolvedObservable:
 class NeighborCountAnalysis(BaseAnalysis):
     """Resolved neighbour-count analysis with one or more collapsed observables."""
 
-    CONFIG_CLASS = NeighborCountConfig
-
     def prompt_config(self, provider=None):
         input_provider = self.get_input_provider(provider)
         ref_compound_index, ref_compound = self.compound_selection(role="reference", provider=input_provider)
@@ -147,7 +145,16 @@ class NeighborCountAnalysis(BaseAnalysis):
         topology_frame = self.traj.topology_frame
 
         self.observables = []
+        tokens = compound_tokens(self.get_compound_types())
+        self.output_selections = []
         for observable_config in config.observables:
+            self.output_selections.append(selection_name(
+                ("r", [(tokens[self.ref_key], observable_config.ref_labels)]),
+                ("o", [(tokens[key], site.labels) for site, (_, key) in zip(
+                    observable_config.observed_sites,
+                    self.resolve_compound_types(site.compound_index for site in observable_config.observed_sites),
+                )]),
+            ))
             ref_selection = topology_frame.resolve_selection(self.ref_type, observable_config.ref_labels)
             if len(ref_selection.local_indices) != 1:
                 raise ValueError("Each observable must resolve to exactly one reference site atom.")
@@ -285,15 +292,13 @@ class NeighborCountAnalysis(BaseAnalysis):
             console.warn("No neighbour-count values were accumulated.")
             return
 
-        observable_parts = [self._format_observable_filename_part(observable) for observable in self.observables]
-        joint_filename = build_output_filename("ncount_joint", observable_parts)
-        joint_rows = [
+        joint_rows = (
             [*counts, occurrences / self.total_reference_sites]
             for counts, occurrences in sorted(self.joint_hist.items())
-        ]
+        )
         joint_headers = [f"N{index}" for index in range(1, len(self.observables) + 1)] + ["P"]
-        write_table(joint_filename, headers=joint_headers, data=joint_rows)
-        console.success(f"Saved neighbour-count results to {joint_filename}")
+        joint_path = write_table("ncount_joint.csv", headers=joint_headers, data=joint_rows)
+        console.success(f"Saved neighbour-count results to {joint_path.name}")
 
         for observable_index in range(len(self.observables)):
             marginal = Counter()
@@ -301,30 +306,15 @@ class NeighborCountAnalysis(BaseAnalysis):
                 marginal[counts[observable_index]] += occurrences
 
             max_count = max(marginal)
-            marginal_filename = build_output_filename(
-                f"ncount_obs{observable_index + 1}",
-                [observable_parts[observable_index]],
-            )
-            marginal_rows = [
-                [count, marginal.get(count, 0) / self.total_reference_sites]
+            selection = self.output_selections[observable_index]
+            marginal_rows = (
+                (count, marginal.get(count, 0) / self.total_reference_sites)
                 for count in range(max_count + 1)
-            ]
+            )
             axis_name = f"N{observable_index + 1}"
-            write_table(
-                marginal_filename,
+            path = write_table(
+                f"ncount_{observable_index + 1}_{selection}.csv",
                 headers=[axis_name, f"P({axis_name})"],
                 data=marginal_rows,
             )
-            console.success(f"Saved marginal neighbour-count results to {marginal_filename}")
-
-    def _format_observable_filename_part(self, observable: _ResolvedObservable) -> str:
-        observed_entries = [
-            (observed_site.labels, observed_site.formula)
-            for observed_site in observable.observed_sites
-        ]
-        return "_".join(
-            [
-                format_selection(observable.ref_labels, self.ref_type.formula),
-                format_selection_group(observed_entries),
-            ]
-        )
+            console.success(f"Saved marginal neighbour-count results to {path.name}")

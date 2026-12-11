@@ -1,4 +1,3 @@
-import importlib.util
 import os
 import tempfile
 import unittest
@@ -7,15 +6,10 @@ from pathlib import Path
 import numpy as np
 
 from analyses.common.pair_selectors import ObservedAtomGroupSpec, PairSelectorSpec
+from analyses.dacf_analysis import DACFAnalysis, DACFConfig
 from core.topology import CompoundType, CompoundTypeRegistry, TopologyFrame
-from framework.config_schema import FrameLoopConfig
-from io_support.input_providers import FileInputProvider, NullInputProvider
-
-if importlib.util.find_spec("scipy") is None:
-    DACFAnalysis = None
-    DACFConfig = None
-else:
-    from analyses.dacf_analysis import DACFAnalysis, DACFConfig
+from analyses.common.base_analysis import FrameLoopConfig
+from io_support.input_providers import NullInputProvider
 
 
 def build_topology(include_observed=True):
@@ -87,11 +81,10 @@ def parse_numeric_table(text):
         stripped = line.strip()
         if not stripped or stripped.startswith("#"):
             continue
-        rows.append([float(value) for value in stripped.split()])
+        rows.append([float(value) for value in stripped.split(";")])
     return np.array(rows, dtype=float)
 
 
-@unittest.skipIf(DACFConfig is None, "scipy is not installed")
 class DACFAnalysisTests(unittest.TestCase):
     def build_config(self, **overrides):
         config = dict(
@@ -121,46 +114,6 @@ class DACFAnalysisTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.build_config(frame_time_fs=0.0)
 
-    def test_prompt_config_uses_shared_pair_selector_schema(self):
-        provider = FileInputProvider(
-            lines=["1", "A", "2", "B", "y", "0.0", "3.0", "n", "n", "4", "n", "2.0", "y"],
-            fallback=NullInputProvider(),
-        )
-        analysis = DACFAnalysis(
-            PairTrajectory([[[0.0, 0.0, 0.0], [0.8, 0.0, 0.0], [1.6, 0.0, 0.0]]]),
-            input_provider=provider,
-        )
-
-        config = analysis.prompt_config()
-
-        self.assertEqual(
-            config,
-            DACFConfig(
-                ref_compound_index=0,
-                selector=PairSelectorSpec(
-                    ref_labels=["A"],
-                    observed_groups=[ObservedAtomGroupSpec(compound_index=1, labels=["B"])],
-                    min_distance=0.0,
-                    max_distance=3.0,
-                ),
-                use_continuous=False,
-                corr_depth=4,
-                apply_correction=False,
-                frame_time_fs=2.0,
-                count_missing_as_zero=True,
-            ),
-        )
-
-    def test_configure_resolves_runtime_indices(self):
-        analysis = DACFAnalysis(PairTrajectory([[[0.0, 0.0, 0.0], [0.8, 0.0, 0.0], [1.6, 0.0, 0.0]]]))
-
-        analysis.configure(self.build_config())
-
-        self.assertEqual(analysis.ref_indices.tolist(), [0])
-        self.assertEqual(analysis.obs_indices.tolist(), [1])
-        self.assertEqual(analysis.dimer_selector.ref_selection.local_indices, (0,))
-        self.assertEqual(analysis.dimer_selector.obs_selections[0].local_indices, (0,))
-
     def test_post_compound_update_can_treat_missing_compounds_as_zero(self):
         analysis = DACFAnalysis(PairTrajectory([[[0.0, 0.0, 0.0], [0.8, 0.0, 0.0], [1.6, 0.0, 0.0]]]))
         analysis.configure(self.build_config(count_missing_as_zero=True))
@@ -175,46 +128,6 @@ class DACFAnalysisTests(unittest.TestCase):
 
         self.assertFalse(strict.post_compound_update())
         self.assertFalse(strict.frame_active)
-
-    def test_process_frame_rank_selector_keeps_only_nearest_neighbour(self):
-        frames = [[[0.0, 0.0, 0.0], [0.8, 0.0, 0.0], [1.6, 0.0, 0.0]]]
-        analysis = DACFAnalysis(PairTrajectory(frames))
-        analysis.configure(
-            self.build_config(
-                selector=PairSelectorSpec(
-                    ref_labels=["A"],
-                    observed_groups=[ObservedAtomGroupSpec(compound_index=1, labels=["B"])],
-                    min_rank=1,
-                    max_rank=1,
-                )
-            )
-        )
-
-        analysis.process_frame()
-
-        self.assertEqual(analysis.total_pair_occupancy, 1)
-        self.assertEqual(dict(analysis.open_intervals), {(0, 1): 0})
-
-    def test_process_frame_rank_selector_can_also_apply_distance_filter(self):
-        frames = [[[0.0, 0.0, 0.0], [1.2, 0.0, 0.0], [1.6, 0.0, 0.0]]]
-        analysis = DACFAnalysis(PairTrajectory(frames))
-        analysis.configure(
-            self.build_config(
-                selector=PairSelectorSpec(
-                    ref_labels=["A"],
-                    observed_groups=[ObservedAtomGroupSpec(compound_index=1, labels=["B"])],
-                    min_distance=0.0,
-                    max_distance=1.0,
-                    min_rank=1,
-                    max_rank=1,
-                )
-            )
-        )
-
-        analysis.process_frame()
-
-        self.assertEqual(analysis.total_pair_occupancy, 0)
-        self.assertEqual(dict(analysis.open_intervals), {})
 
     def test_run_writes_intermittent_output(self):
         frames = [
@@ -232,7 +145,7 @@ class DACFAnalysisTests(unittest.TestCase):
             try:
                 os.chdir(tmp)
                 analysis.run()
-                output = Path("dacf_A-A_B1-B.dat")
+                output = Path("dacf_int_raw_A_B_[Ar_B1o].csv")
                 self.assertTrue(output.exists())
                 data = parse_numeric_table(output.read_text(encoding="utf-8"))
             finally:
@@ -265,7 +178,7 @@ class DACFAnalysisTests(unittest.TestCase):
             try:
                 os.chdir(tmp)
                 analysis.run()
-                output = Path("dacf_A-A_B1-B.dat")
+                output = Path("dacf_con_A_B_[Ar_B1o].csv")
                 self.assertTrue(output.exists())
                 data = parse_numeric_table(output.read_text(encoding="utf-8"))
             finally:

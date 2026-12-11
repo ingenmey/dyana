@@ -1,16 +1,29 @@
 from abc import ABC, abstractmethod
+from dataclasses import dataclass
 
-from framework.config_builder import prompt_config_from_schema
-from framework.config_schema import FrameLoopConfig
 from io_support.console import console
 from io_support.input_providers import InteractiveInputProvider
+from io_support.output_writer import compound_tokens
+
+
+@dataclass(frozen=True)
+class FrameLoopConfig:
+    start_frame: int = 1
+    nframes: int = -1
+    frame_stride: int = 1
+    update_compounds: bool = False
+
+    def __post_init__(self):
+        if self.start_frame < 1:
+            raise ValueError("start_frame must be >= 1.")
+        if self.nframes != -1 and self.nframes < 1:
+            raise ValueError("nframes must be >= 1 or -1.")
+        if self.frame_stride < 1:
+            raise ValueError("frame_stride must be >= 1.")
 
 
 class BaseAnalysis(ABC):
     """Shared lifecycle and frame-loop base for migrated analyses."""
-
-    CONFIG_CLASS = None
-    CONFIG_SCHEMA = None
 
     def __init__(self, traj, input_provider=None):
         self.traj = traj
@@ -65,6 +78,12 @@ class BaseAnalysis(ABC):
             resolved.append((compound_type, compound_type.key))
         return resolved
 
+    def selection_entries(self, sites):
+        tokens = compound_tokens(self.get_compound_types())
+        return [(tokens[key], labels) for labels, (_, key) in zip(
+            sites.values(), self.resolve_compound_types(sites)
+        )]
+
     def skip_to_start(self):
         self.frame_idx = 0
         if self.start_frame > 1:
@@ -76,24 +95,24 @@ class BaseAnalysis(ABC):
     def _execute_frame_loop(self):
         while self.nframes != 0:
             try:
+                should_process = True
                 if self.update_compounds:
                     self.traj.rebuild_topology()
-                    if not self.post_compound_update():
-                        self.frame_idx += 1
-                        self.nframes -= 1
-                        self.traj.read_frame()
-                        continue
+                    should_process = self.post_compound_update()
 
-                self.process_frame()
-                self.processed_frames += 1
-
-                if self.processed_frames % 100 == 0:
-                    console.progress(f"Processed {self.processed_frames} frames (current frame {self.frame_idx+1})")
+                if should_process:
+                    self.process_frame()
+                    self.processed_frames += 1
+                    if self.processed_frames % 100 == 0:
+                        console.progress(f"Processed {self.processed_frames} frames (current frame {self.frame_idx+1})")
 
                 for _ in range(self.frame_stride):
-                    self.frame_idx += 1
-                    self.nframes -= 1
+                    if self.nframes > 0:
+                        self.nframes -= 1
+                        if self.nframes == 0:
+                            break
                     self.traj.read_frame()
+                    self.frame_idx += 1
 
             except ValueError:
                 console.info("End of trajectory reached.")
@@ -120,22 +139,10 @@ class BaseAnalysis(ABC):
         self.postprocess()
 
     def setup(self):
-        if self.CONFIG_CLASS is None:
-            raise NotImplementedError(f"{type(self).__name__} must override setup() or define CONFIG_CLASS.")
         self.configure(self.prompt_config())
 
     def prompt_config(self, provider=None):
-        if self.CONFIG_CLASS is None or self.CONFIG_SCHEMA is None:
-            raise NotImplementedError(
-                f"{type(self).__name__} must override prompt_config() or define CONFIG_CLASS and CONFIG_SCHEMA."
-            )
-
-        return prompt_config_from_schema(
-            self,
-            self.CONFIG_SCHEMA,
-            self.CONFIG_CLASS,
-            provider=provider,
-        )
+        raise NotImplementedError(f"{type(self).__name__} must implement prompt_config().")
 
     def configure_frame_loop(self, frame_loop):
         self.update_compounds = bool(frame_loop.update_compounds) if self.allow_compound_update else False
@@ -183,9 +190,8 @@ class BaseAnalysis(ABC):
     def configure(self, config):
         pass
 
-    @abstractmethod
     def post_compound_update(self):
-        pass
+        return True
 
     @abstractmethod
     def process_frame(self):

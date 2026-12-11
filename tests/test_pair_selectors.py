@@ -1,5 +1,4 @@
 import unittest
-from dataclasses import dataclass
 
 import numpy as np
 
@@ -7,65 +6,8 @@ from analyses.common.pair_selectors import (
     ObservedAtomGroupSpec,
     PairSelector,
     PairSelectorSpec,
-    pair_selector_schema,
 )
 from core.topology import CompoundType, CompoundTypeRegistry, TopologyFrame
-from framework.analysis_params import CompoundParam
-from framework.config_builder import prompt_config_from_schema
-from io_support.input_providers import FileInputProvider, NullInputProvider
-
-
-@dataclass(frozen=True)
-class SelectorWrapperConfig:
-    ref_compound_index: int
-    selector: PairSelectorSpec
-
-
-class PromptCompoundType:
-    def __init__(self, formula, type_id, canonical_labels):
-        self.formula = formula
-        self.type_id = type_id
-        self.canonical_labels = canonical_labels
-
-
-class PromptTopologyFrame:
-    def __init__(self, compound_types):
-        self.compound_types = compound_types
-
-    def get_compound_type_by_index(self, index):
-        return self.compound_types[index]
-
-
-class PromptTrajectory:
-    def __init__(self, compound_types):
-        self.topology_frame = PromptTopologyFrame(compound_types)
-
-
-class PromptAnalysis:
-    def __init__(self, provider=None):
-        self.input_provider = provider
-        self.compound_types = [
-            PromptCompoundType("A", 0, ("A1",)),
-            PromptCompoundType("B", 1, ("B1", "B2")),
-        ]
-        self.traj = PromptTrajectory(self.compound_types)
-
-    def compound_selection(self, role="reference", multi=False, prompt_text=None, provider=None):
-        input_provider = provider or self.input_provider
-        if multi:
-            prompt = prompt_text or f"Choose the {role} compounds (comma-separated numbers): "
-            answer = input_provider.ask_str(prompt)
-            indices = [int(item.strip()) - 1 for item in answer.split(",") if item.strip()]
-            return [(index, self.compound_types[index]) for index in indices]
-        prompt = prompt_text or f"Choose the {role} compound (number): "
-        index = input_provider.ask_int(prompt, 1, minval=1) - 1
-        return index, self.compound_types[index]
-
-    def atom_selection(self, role="reference", compound=None, prompt_text=None, allow_empty=False, provider=None):
-        input_provider = provider or self.input_provider
-        prompt = prompt_text or f"Which atom(s) in {role} compound? (comma-separated) "
-        answer = input_provider.ask_str(prompt, default="" if allow_empty else None)
-        return [item.strip() for item in answer.split(",") if item.strip()]
 
 
 class PairSelectorTrajectory:
@@ -182,38 +124,6 @@ class PairSelectorTests(unittest.TestCase):
                 min_rank=0,
                 max_rank=1,
             )
-
-    def test_pair_selector_schema_builds_multi_observed_selection_and_conditions(self):
-        provider = FileInputProvider(
-            lines=["1", "A", "2", "B", "y", "1.0", "4.5", "y", "1", "2"],
-            fallback=NullInputProvider(),
-        )
-        analysis = PromptAnalysis(provider=provider)
-        schema = [
-            CompoundParam(name="ref_compound_index", role="reference"),
-            pair_selector_schema(
-                name="selector",
-                label="the test selector",
-                ref_compound_field="ref_compound_index",
-            ),
-        ]
-
-        config = prompt_config_from_schema(analysis, schema, SelectorWrapperConfig, provider=provider)
-
-        self.assertEqual(
-            config,
-            SelectorWrapperConfig(
-                ref_compound_index=0,
-                selector=PairSelectorSpec(
-                    ref_labels=["A"],
-                    observed_groups=[ObservedAtomGroupSpec(compound_index=1, labels=["B"])],
-                    min_distance=1.0,
-                    max_distance=4.5,
-                    min_rank=1,
-                    max_rank=2,
-                ),
-            ),
-        )
 
     def test_distance_only_selector_returns_distance_window(self):
         traj = PairSelectorTrajectory()

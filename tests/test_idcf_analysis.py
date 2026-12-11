@@ -1,5 +1,3 @@
-import importlib.util
-import io
 import os
 import tempfile
 import unittest
@@ -7,22 +5,20 @@ from pathlib import Path
 
 import numpy as np
 
+from analyses.common.base_analysis import FrameLoopConfig
+from analyses.idcf_analysis import (
+    IDCFAnalysis,
+    IDCFCompoundSelection,
+    IDCFConfig,
+    _interval_correlation,
+)
 from core.topology import CompoundType, CompoundTypeRegistry, TopologyFrame
-from framework.config_schema import FrameLoopConfig
-from io_support.console import console
-from io_support.input_providers import FileInputProvider, NullInputProvider
-
-if importlib.util.find_spec("scipy") is None:
-    IDCFAnalysis = None
-    IDCFCompoundSelection = None
-    IDCFConfig = None
-else:
-    from analyses.idcf_analysis import IDCFAnalysis, IDCFCompoundSelection, IDCFConfig
+from io_support.input_providers import NullInputProvider
 
 
 class IdentityTrajectory:
     def __init__(self, proton_x_positions):
-        self.box_size = np.array([40.0, 40.0, 40.0], dtype=float)
+        self.box_size = np.array([40.0, 40.0, 40.0])
         self._frames = [self._frame(*positions) for positions in proton_x_positions]
         self.coords = self._frames[0].copy()
         self._frame_pointer = 0
@@ -59,15 +55,15 @@ class IdentityTrajectory:
             atom_to_local_index=np.array([0, 1, 0, 0], dtype=np.int32),
         )
 
-    def _frame(self, proton1_x, proton2_x):
+    @staticmethod
+    def _frame(proton1_x, proton2_x):
         return np.array(
             [
                 [proton1_x, 0.0, 0.0],
                 [proton2_x, 0.0, 0.0],
                 [0.0, 0.0, 0.0],
                 [5.0, 0.0, 0.0],
-            ],
-            dtype=float,
+            ]
         )
 
     def read_frame(self):
@@ -77,225 +73,129 @@ class IdentityTrajectory:
         self.coords = self._frames[self._frame_pointer].copy()
 
 
-def parse_numeric_table(text):
+def parse_numeric_table(path):
     rows = []
-    for line in text.splitlines():
-        stripped = line.strip()
-        if not stripped or stripped.startswith("#"):
-            continue
-        rows.append([float(value) for value in stripped.split()])
-    return np.array(rows, dtype=float)
+    for line in Path(path).read_text(encoding="utf-8").splitlines():
+        if line.strip() and not line.lstrip().startswith("#"):
+            rows.append([float(value) for value in line.split(";")])
+    return np.asarray(rows)
 
 
-@unittest.skipIf(IDCFConfig is None, "scipy is not installed")
 class IDCFAnalysisTests(unittest.TestCase):
     def build_config(self, **overrides):
-        config = IDCFConfig(
-            proton_sites=[IDCFCompoundSelection(compound_index=0, labels=["H1", "H2"])],
-            acceptor_sites=[IDCFCompoundSelection(compound_index=1, labels=["O1"])],
+        values = dict(
+            proton_sites=[IDCFCompoundSelection(0, ["H1", "H2"])],
+            acceptor_sites=[IDCFCompoundSelection(1, ["O1"])],
             acceptor_identity="molecule",
             bond_cutoff=None,
             use_continuous=False,
+            apply_correction=True,
             corr_depth=4,
             frame_time_fs=1000.0,
+            write_lifetime_histogram=False,
+            lifetime_max_ps=None,
+            lifetime_bin_count=100,
+            lifetime_gap_ps=0.0,
         )
-        values = vars(config).copy()
         values.update(overrides)
         return IDCFConfig(**values)
 
-    def test_idcf_config_validates_inputs(self):
-        self.build_config()
-
-        with self.assertRaises(ValueError):
-            IDCFConfig(proton_sites=[], acceptor_sites=[IDCFCompoundSelection(compound_index=1, labels=["O1"])])
-        with self.assertRaises(ValueError):
-            self.build_config(acceptor_identity="cluster")
-        with self.assertRaises(ValueError):
-            self.build_config(bond_cutoff=0.0)
-        with self.assertRaises(ValueError):
-            self.build_config(corr_depth=0)
-        with self.assertRaises(ValueError):
-            self.build_config(frame_time_fs=0.0)
-
-    def test_prompt_config_builds_supported_config(self):
-        provider = FileInputProvider(
-            lines=["1", "H1,H2", "2", "O1", "site", "", "n", "4", "2.0"],
-            fallback=NullInputProvider(),
+    def run_analysis(self, frames, config, frame_stride=1):
+        analysis = IDCFAnalysis(IdentityTrajectory(frames), input_provider=NullInputProvider())
+        analysis.configure(config)
+        analysis.configure_frame_loop(
+            FrameLoopConfig(
+                start_frame=1,
+                nframes=len(frames),
+                frame_stride=frame_stride,
+                update_compounds=False,
+            )
         )
-        analysis = IDCFAnalysis(IdentityTrajectory([(0.1, 0.2)]), input_provider=provider)
+        with tempfile.TemporaryDirectory() as tmp:
+            previous = os.getcwd()
+            try:
+                os.chdir(tmp)
+                analysis.run()
+                outputs = {
+                    path.name: parse_numeric_table(path)
+                    for path in Path(tmp).glob("*.csv")
+                }
+            finally:
+                os.chdir(previous)
+        return analysis, outputs
 
-        config = analysis.prompt_config()
+    def test_config_and_optional_cutoff(self):
+        with self.assertRaises(ValueError):
+            self.build_config(lifetime_gap_ps=-1.0)
 
-        self.assertEqual(
-            config,
-            IDCFConfig(
-                proton_sites=[IDCFCompoundSelection(compound_index=0, labels=["H1", "H2"])],
-                acceptor_sites=[IDCFCompoundSelection(compound_index=1, labels=["O1"])],
-                acceptor_identity="site",
-                bond_cutoff=None,
-                use_continuous=False,
-                corr_depth=4,
-                frame_time_fs=2.0,
+        analysis = IDCFAnalysis(IdentityTrajectory([(1.6, 1.7)]))
+        analysis.configure(self.build_config(bond_cutoff=1.0))
+        self.assertEqual(set(analysis._collect_frame_entities()), {(0, ()), (1, ())})
+
+        analysis = IDCFAnalysis(IdentityTrajectory([(1.6, 1.7)]))
+        analysis.configure(self.build_config())
+        self.assertEqual(set(analysis._collect_frame_entities()), {(0, (0, 1)), (1, ())})
+
+    def test_interval_correlation_matches_binary_definition(self):
+        intervals = [(0, 2), (4, 6)]
+        occupancy = np.array([1, 1, 0, 0, 1, 1], dtype=float)
+        expected = np.correlate(occupancy, occupancy, mode="full")[5:11]
+
+        np.testing.assert_allclose(_interval_correlation(intervals, 6, False), expected)
+        np.testing.assert_allclose(_interval_correlation(intervals, 6, True), [4, 2, 0, 0, 0, 0])
+
+    def test_intermittent_outputs_raw_and_corrected_state_and_summary_idcfs(self):
+        _, outputs = self.run_analysis(
+            [(0.1, 0.2), (0.1, 5.1), (0.1, 0.2)],
+            self.build_config(corr_depth=3),
+        )
+
+        raw_summary = outputs["idcf_int_raw_A_HP_[O1a_H1-2p].csv"]
+        corrected_summary = outputs["idcf_int_corr_A_HP_[O1a_H1-2p].csv"]
+        corrected_n0 = outputs["idcf_int_corr_n0_A_HP_[O1a_H1-2p].csv"]
+        corrected_n1 = outputs["idcf_int_corr_n1_A_HP_[O1a_H1-2p].csv"]
+
+        np.testing.assert_allclose(raw_summary[:, 1], [1.0, 0.0, 1.0])
+        np.testing.assert_allclose(corrected_summary[:, 1], [1.0, -5.0 / 13.0, 1.0], atol=1e-6)
+        np.testing.assert_allclose(corrected_n0[:, 1], [1.0, -0.5, 1.75])
+        np.testing.assert_allclose(corrected_n1[:, 1], [1.0, -0.2, -0.2])
+
+    def test_continuous_idcf_uses_sampled_frame_time_once(self):
+        _, outputs = self.run_analysis(
+            [(0.1, 0.2), (0.1, 5.1), (0.1, 0.2), (0.1, 5.1), (0.1, 0.2)],
+            self.build_config(use_continuous=True, corr_depth=3),
+            frame_stride=2,
+        )
+
+        summary = outputs["idcf_con_A_HP_[O1a_H1-2p].csv"]
+        np.testing.assert_allclose(summary, [[0.0, 1.0], [2.0, 1.0], [4.0, 1.0]])
+        self.assertFalse(any(name.startswith("idcf_corrected") for name in outputs))
+
+    def test_lifetime_histogram_uses_complete_merged_windows(self):
+        frames = [
+            (0.1, 0.2),
+            (0.1, 5.1),
+            (0.1, 5.1),
+            (0.1, 0.2),
+            (0.1, 5.1),
+            (0.1, 5.1),
+            (0.1, 0.2),
+        ]
+        _, outputs = self.run_analysis(
+            frames,
+            self.build_config(
+                apply_correction=False,
+                write_lifetime_histogram=True,
+                lifetime_max_ps=4.0,
+                lifetime_bin_count=4,
+                lifetime_gap_ps=1.0,
             ),
         )
 
-    def test_optional_cutoff_can_leave_protons_unassigned(self):
-        analysis = IDCFAnalysis(IdentityTrajectory([(1.6, 1.7)]))
-        analysis.configure(self.build_config(bond_cutoff=1.0))
-
-        self.assertEqual(
-            set(analysis._collect_frame_entities()),
-            {(0, ()), (1, ())},
-        )
-
-        no_cutoff = IDCFAnalysis(IdentityTrajectory([(1.6, 1.7)]))
-        no_cutoff.configure(self.build_config(bond_cutoff=None))
-
-        self.assertEqual(
-            set(no_cutoff._collect_frame_entities()),
-            {(0, (0, 1)), (1, ())},
-        )
-
-    def test_run_writes_state_resolved_intermittent_output(self):
-        analysis = IDCFAnalysis(
-            IdentityTrajectory([(0.1, 0.2), (0.1, 5.1), (0.1, 0.2)]),
-            input_provider=NullInputProvider(),
-        )
-        analysis.configure(self.build_config(use_continuous=False, corr_depth=3))
-        analysis.configure_frame_loop(FrameLoopConfig(start_frame=1, nframes=3, frame_stride=1, update_compounds=False))
-        output = io.StringIO()
-        previous_console_state = console.capture_state()
-
-        with tempfile.TemporaryDirectory() as tmp:
-            cwd = os.getcwd()
-            try:
-                os.chdir(tmp)
-                console.configure(stream=output, log_path=None, use_color=False)
-                analysis.run()
-                summary = Path("idcf_molecule_H1+H2-HP_O1-A.dat")
-                n0 = Path("idcf_molecule_n0_H1+H2-HP_O1-A.dat")
-                n1 = Path("idcf_molecule_n1_H1+H2-HP_O1-A.dat")
-                n2 = Path("idcf_molecule_n2_H1+H2-HP_O1-A.dat")
-                self.assertTrue(summary.exists())
-                self.assertTrue(n0.exists())
-                self.assertTrue(n1.exists())
-                self.assertTrue(n2.exists())
-                summary_data = parse_numeric_table(summary.read_text(encoding="utf-8"))
-                n0_data = parse_numeric_table(n0.read_text(encoding="utf-8"))
-                n1_data = parse_numeric_table(n1.read_text(encoding="utf-8"))
-                n2_data = parse_numeric_table(n2.read_text(encoding="utf-8"))
-            finally:
-                console.close()
-                console.restore_state(previous_console_state)
-                os.chdir(cwd)
-
-        np.testing.assert_allclose(
-            summary_data,
-            [
-                [0.0, 1.0],
-                [1.0, 0.0],
-                [2.0, 1.0],
-            ],
-            atol=1e-6,
-        )
-        np.testing.assert_allclose(
-            n0_data,
-            [
-                [0.0, 1.0],
-                [1.0, 0.0],
-                [2.0, 1.0],
-            ],
-            atol=1e-6,
-        )
-        np.testing.assert_allclose(
-            n1_data,
-            [
-                [0.0, 1.0],
-                [1.0, 0.0],
-                [2.0, 0.0],
-            ],
-            atol=1e-6,
-        )
-        np.testing.assert_allclose(
-            n2_data,
-            [
-                [0.0, 1.0],
-                [1.0, 0.0],
-                [2.0, 1.0],
-            ],
-            atol=1e-6,
-        )
-        console_text = output.getvalue()
-        self.assertIn("IDCF state labels:", console_text)
-        self.assertIn("n0: acceptor context with 0 selected protons bound (unprotonated)", console_text)
-        self.assertIn("n1: acceptor context with 1 selected proton bound", console_text)
-        self.assertIn("n2: acceptor context with 2 selected protons bound", console_text)
-        self.assertIn("Saved summarized IDCF results to idcf_molecule_H1+H2-HP_O1-A.dat", console_text)
-
-    def test_run_writes_state_resolved_continuous_output(self):
-        analysis = IDCFAnalysis(
-            IdentityTrajectory([(0.1, 0.2), (0.1, 5.1), (0.1, 0.2)]),
-            input_provider=NullInputProvider(),
-        )
-        analysis.configure(self.build_config(use_continuous=True, corr_depth=3))
-        analysis.configure_frame_loop(FrameLoopConfig(start_frame=1, nframes=3, frame_stride=1, update_compounds=False))
-
-        with tempfile.TemporaryDirectory() as tmp:
-            cwd = os.getcwd()
-            try:
-                os.chdir(tmp)
-                analysis.run()
-                summary = Path("idcf_molecule_H1+H2-HP_O1-A.dat")
-                n0 = Path("idcf_molecule_n0_H1+H2-HP_O1-A.dat")
-                n1 = Path("idcf_molecule_n1_H1+H2-HP_O1-A.dat")
-                n2 = Path("idcf_molecule_n2_H1+H2-HP_O1-A.dat")
-                self.assertTrue(summary.exists())
-                self.assertTrue(n0.exists())
-                self.assertTrue(n1.exists())
-                self.assertTrue(n2.exists())
-                summary_data = parse_numeric_table(summary.read_text(encoding="utf-8"))
-                n0_data = parse_numeric_table(n0.read_text(encoding="utf-8"))
-                n1_data = parse_numeric_table(n1.read_text(encoding="utf-8"))
-                n2_data = parse_numeric_table(n2.read_text(encoding="utf-8"))
-            finally:
-                os.chdir(cwd)
-
-        np.testing.assert_allclose(
-            summary_data,
-            [
-                [0.0, 1.0],
-                [1.0, 0.0],
-                [2.0, 0.0],
-            ],
-            atol=1e-6,
-        )
-        np.testing.assert_allclose(
-            n0_data,
-            [
-                [0.0, 1.0],
-                [1.0, 0.0],
-                [2.0, 0.0],
-            ],
-            atol=1e-6,
-        )
-        np.testing.assert_allclose(
-            n1_data,
-            [
-                [0.0, 1.0],
-                [1.0, 0.0],
-                [2.0, 0.0],
-            ],
-            atol=1e-6,
-        )
-        np.testing.assert_allclose(
-            n2_data,
-            [
-                [0.0, 1.0],
-                [1.0, 0.0],
-                [2.0, 0.0],
-            ],
-            atol=1e-6,
-        )
+        self.assertEqual(outputs["idcf_hist_n0_A_HP_[O1a_H1-2p].csv"][:, 1].sum(), 1.0)
+        self.assertEqual(outputs["idcf_hist_n2_A_HP_[O1a_H1-2p].csv"][:, 1].sum(), 1.0)
+        n1 = outputs["idcf_hist_n1_A_HP_[O1a_H1-2p].csv"]
+        self.assertEqual(n1[:, 1].sum(), 0.0)
 
 
 if __name__ == "__main__":

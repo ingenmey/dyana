@@ -1,74 +1,42 @@
-import io
+import csv
 import tempfile
 import unittest
-from contextlib import redirect_stdout
 from pathlib import Path
 
-from io_support.console import console
 from io_support.output_writer import configure_output, restore_output, write_table
 
 
 class OutputWriterTests(unittest.TestCase):
-    def setUp(self):
-        self._previous_policy = configure_output(".", False)
-
-    def tearDown(self):
-        restore_output(self._previous_policy)
-
-    def test_write_table_writes_into_configured_output_dir(self):
+    def test_table_data_and_validation(self):
         with tempfile.TemporaryDirectory() as tmp:
             output_dir = Path(tmp) / "results"
-            configure_output(output_dir, False)
-
-            write_table("sample.dat", headers=["x", "y"], data=[[1.0, 2.0]])
-
-            self.assertTrue((output_dir / "sample.dat").exists())
-
-    def test_write_table_rotates_existing_outputs(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            output_dir = Path(tmp)
-            configure_output(output_dir, False)
-
-            base = output_dir / "sample.dat"
-            backup_1 = output_dir / "#1#sample.dat"
-            base.write_text("old-current\n", encoding="utf-8")
-            backup_1.write_text("old-backup\n", encoding="utf-8")
-
-            stdout = io.StringIO()
-            previous_console_state = console.capture_state()
-            console.configure(stream=stdout, log_path=None, use_color=False)
+            previous = configure_output(output_dir)
             try:
-                with redirect_stdout(stdout):
-                    write_table("sample.dat", headers=["x", "y"], data=[[1.0, 2.0]])
+                path = write_table("sample.csv", ["label", "value"], iter([('A; "B"', 2.5)]))
+                duplicate = write_table("sample.csv", ["label", "value"], [("C", 3)])
+                with self.assertRaises(ValueError):
+                    write_table("sample.csv", ["label", "value"], [("incomplete",)])
             finally:
-                console.close()
-                console.restore_state(previous_console_state)
+                restore_output(previous)
 
-            new_text = base.read_text(encoding="utf-8")
-            self.assertIn("# x", new_text)
-            self.assertIn("1.000000", new_text)
-            self.assertIn("2.000000", new_text)
-            self.assertEqual((output_dir / "#1#sample.dat").read_text(encoding="utf-8"), "old-current\n")
-            self.assertEqual((output_dir / "#2#sample.dat").read_text(encoding="utf-8"), "old-backup\n")
-            self.assertIn("moved the previous file to #1#sample.dat", stdout.getvalue())
-            self.assertIn("shifted 1 older backup(s)", stdout.getvalue())
+            self.assertEqual(duplicate, output_dir / "sample_2.csv")
+            header, data = path.read_text(encoding="utf-8").splitlines()
+            self.assertEqual(header.removeprefix("# ").split(";  "), ["label", "value"])
+            label, value = next(csv.reader([data], delimiter=";", skipinitialspace=True))
+            self.assertEqual(label, 'A; "B"')
+            self.assertEqual(float(value), 2.5)
 
-    def test_write_table_force_overwrites_existing_output(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            output_dir = Path(tmp)
-            configure_output(output_dir, True)
+    def test_existing_outputs_are_preserved_unless_forced(self):
+        for force in (False, True):
+            with self.subTest(force=force), tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / "sample.csv"
+                for value in (1, 2, 3):
+                    previous = configure_output(tmp, force)
+                    try:
+                        write_table(path.name, ["value"], [(value,)])
+                    finally:
+                        restore_output(previous)
 
-            base = output_dir / "sample.dat"
-            base.write_text("old-current\n", encoding="utf-8")
-
-            write_table("sample.dat", headers=["x", "y"], data=[[1.0, 2.0]])
-
-            new_text = base.read_text(encoding="utf-8")
-            self.assertIn("# x", new_text)
-            self.assertIn("1.000000", new_text)
-            self.assertIn("2.000000", new_text)
-            self.assertFalse((output_dir / "#1#sample.dat").exists())
-
-
-if __name__ == "__main__":
-    unittest.main()
+                self.assertEqual(int(path.read_text(encoding="utf-8").splitlines()[-1]), 3)
+                values = [int(file.read_text(encoding="utf-8").splitlines()[-1]) for file in path.parent.iterdir()]
+                self.assertCountEqual(values, [3] if force else [1, 2, 3])

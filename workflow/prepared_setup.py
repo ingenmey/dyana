@@ -2,52 +2,30 @@ from __future__ import annotations
 
 import json
 from collections import Counter
-from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
-from core.trajectory_loader import BOND_DISTANCE_SCALE, EXCLUDED_ELEMENTS, NEIGHBOR_SEARCH_SCALE
+from core.trajectory_loader import BOND_DISTANCE_OVERRIDES, BOND_DISTANCE_SCALE, EXCLUDED_ELEMENTS, NEIGHBOR_SEARCH_SCALE
+
+FORMAT_VERSION = 2
 
 
 class PreparedSetupValidationError(RuntimeError):
     """Raised when a prepared setup does not match the current trajectory state."""
 
-    pass
 
-
-@dataclass(frozen=True)
-class PreparedSetup:
-    """Saved topology-review state used to reconstruct compatible runs."""
-
-    payload: dict
-
-    @property
-    def recipe(self):
-        return self.payload["recipe"]
-
-    @property
-    def compound_types(self):
-        return self.payload["compound_types"]
-
-    @property
-    def metadata(self):
-        return self.payload["metadata"]
-
-
-def build_prepared_setup(traj, traj_file: str, traj_format: str, cell_vectors) -> PreparedSetup:
+def build_prepared_setup(traj, traj_file: str | Path, traj_format: str, cell_vectors) -> dict:
     """Build a reusable prepared-setup payload from the current trajectory state."""
     observed_counts = Counter()
     for compound_type in traj.topology_registry:
         observed_counts[compound_type.formula] += traj.topology_frame.get_molecule_count(compound_type)
 
-    payload = {
-        "format_version": 1,
+    return {
+        "format_version": FORMAT_VERSION,
         "recipe": {
             "trajectory_format": traj_format,
             "cell_vectors": [float(x) for x in cell_vectors],
-            "excluded_elements": sorted(EXCLUDED_ELEMENTS),
-            "neighbor_search_scale": float(NEIGHBOR_SEARCH_SCALE),
-            "bond_distance_scale": float(BOND_DISTANCE_SCALE),
+            **_bond_settings(),
             "forbidden_bonds": [list(pair) for pair in sorted(traj.forbidden_bonds)],
         },
         "compound_types": _compound_type_entries(traj),
@@ -57,39 +35,38 @@ def build_prepared_setup(traj, traj_file: str, traj_format: str, cell_vectors) -
             "saved_at": datetime.now(timezone.utc).isoformat(),
         },
     }
-    return PreparedSetup(payload)
 
 
-def save_prepared_setup(path: str | Path, prepared_setup: PreparedSetup):
+def save_prepared_setup(path: str | Path, prepared_setup: dict):
     """Write a prepared setup JSON file."""
     with open(path, "w", encoding="utf-8") as fout:
-        json.dump(prepared_setup.payload, fout, indent=2, sort_keys=False)
+        json.dump(prepared_setup, fout, indent=2)
         fout.write("\n")
 
 
-def load_prepared_setup(path: str | Path) -> PreparedSetup:
+def load_prepared_setup(path: str | Path) -> dict:
     """Load a prepared setup JSON file."""
     with open(path, "r", encoding="utf-8") as fin:
-        payload = json.load(fin)
-    return PreparedSetup(payload)
+        setup = json.load(fin)
+    version = setup.get("format_version")
+    if version != FORMAT_VERSION:
+        raise PreparedSetupValidationError(
+            f"Unsupported prepared setup version {version!r}; regenerate it with --save-prepared-setup."
+        )
+    recipe = setup["recipe"]
+    for key, current in _bond_settings().items():
+        saved = recipe.get(key)
+        if saved != current:
+            raise PreparedSetupValidationError(
+                f"Prepared setup {key} {saved!r} does not match current configuration {current!r}."
+            )
+    return setup
 
 
-def apply_prepared_setup(traj, prepared_setup: PreparedSetup):
-    """Apply the prepared-setup recipe to a trajectory before rebuilding topology."""
-    recipe = prepared_setup.recipe
-    traj.forbidden_bonds = {
-        (min(int(a), int(b)), max(int(a), int(b)))
-        for a, b in recipe.get("forbidden_bonds", [])
-    }
-
-
-def validate_prepared_setup(traj, prepared_setup: PreparedSetup):
+def validate_prepared_setup(traj, prepared_setup: dict):
     """Validate that reconstructed topology matches the prepared setup."""
-    recipe = prepared_setup.recipe
-    _validate_recipe_compatibility(recipe)
-
-    expected = {_compound_signature(entry): entry for entry in prepared_setup.compound_types}
-    observed = {_compound_signature(entry): entry for entry in _compound_type_entries(traj)}
+    expected = {_compound_signature(entry): tuple(entry["labels"]) for entry in prepared_setup["compound_types"]}
+    observed = {compound.key: compound.canonical_labels for compound in traj.topology_registry}
 
     expected_keys = set(expected)
     observed_keys = set(observed)
@@ -104,29 +81,20 @@ def validate_prepared_setup(traj, prepared_setup: PreparedSetup):
         raise PreparedSetupValidationError("Prepared setup does not match reconstructed compound list: " + "; ".join(details))
 
     for signature in sorted(expected_keys):
-        expected_entry = expected[signature]
-        observed_entry = observed[signature]
-        if expected_entry["labels"] != observed_entry["labels"]:
+        if expected[signature] != observed[signature]:
             raise PreparedSetupValidationError(
-                f"Prepared setup labels for compound {expected_entry['formula']} do not match reconstructed labels: "
-                f"expected {expected_entry['labels']}, got {observed_entry['labels']}"
+                f"Prepared setup labels for compound {signature[0]} do not match reconstructed labels: "
+                f"expected {expected[signature]}, got {observed[signature]}"
             )
 
 
-def _validate_recipe_compatibility(recipe):
-    excluded_elements = sorted(EXCLUDED_ELEMENTS)
-    if recipe.get("excluded_elements", []) != excluded_elements:
-        raise PreparedSetupValidationError(
-            f"Prepared setup excluded elements {recipe.get('excluded_elements', [])} do not match current configuration {excluded_elements}."
-        )
-    if float(recipe.get("neighbor_search_scale", NEIGHBOR_SEARCH_SCALE)) != float(NEIGHBOR_SEARCH_SCALE):
-        raise PreparedSetupValidationError(
-            f"Prepared setup neighbor_search_scale {recipe.get('neighbor_search_scale')} does not match current configuration {NEIGHBOR_SEARCH_SCALE}."
-        )
-    if float(recipe.get("bond_distance_scale", BOND_DISTANCE_SCALE)) != float(BOND_DISTANCE_SCALE):
-        raise PreparedSetupValidationError(
-            f"Prepared setup bond_distance_scale {recipe.get('bond_distance_scale')} does not match current configuration {BOND_DISTANCE_SCALE}."
-        )
+def _bond_settings():
+    return {
+        "excluded_elements": sorted(EXCLUDED_ELEMENTS),
+        "neighbor_search_scale": float(NEIGHBOR_SEARCH_SCALE),
+        "bond_distance_scale": float(BOND_DISTANCE_SCALE),
+        "bond_distance_overrides": dict(BOND_DISTANCE_OVERRIDES),
+    }
 
 
 def _compound_type_entries(traj):

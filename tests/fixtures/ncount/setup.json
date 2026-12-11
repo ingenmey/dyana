@@ -1,5 +1,5 @@
 {
-  "format_version": 1,
+  "format_version": 2,
   "recipe": {
     "trajectory_format": "lammps",
     "cell_vectors": [
@@ -27,6 +27,7 @@
     ],
     "neighbor_search_scale": 1.164,
     "bond_distance_scale": 1.4,
+    "bond_distance_overrides": {"H-O": 1.28},
     "forbidden_bonds": []
   },
   "compound_types": [

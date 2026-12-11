@@ -5,12 +5,11 @@ from dataclasses import dataclass
 import numpy as np
 
 from analyses.common.base_analysis import BaseAnalysis
-from analyses.common.channel_specs import AngleSpec, angle_spec_schema, build_angle_channel
+from analyses.common.channel_specs import AngleSpec, build_angle_channel, channel_stem, prompt_angle_spec
 from analyses.common.histogram import HistogramND
 from analyses.common.reference_channels import angular_inverse_sin_weights
-from framework.analysis_params import CompoundParam
 from io_support.console import console
-from io_support.output_writer import build_output_filename, format_selection, write_histogram_1d
+from io_support.output_writer import write_histogram_1d
 
 
 @dataclass(frozen=True)
@@ -28,11 +27,13 @@ class ADFConfig:
 class ADF(BaseAnalysis):
     """Angular distribution function analysis."""
 
-    CONFIG_CLASS = ADFConfig
-    CONFIG_SCHEMA = [
-        CompoundParam(name="ref_compound_index", role="reference"),
-        angle_spec_schema(name="axis", label="the ADF angle channel"),
-    ]
+    def prompt_config(self, provider=None):
+        provider = self.get_input_provider(provider)
+        ref_compound_index, ref_type = self.compound_selection(role="reference", provider=provider)
+        return ADFConfig(
+            ref_compound_index=ref_compound_index,
+            axis=prompt_angle_spec(self, ref_type, "the ADF angle channel", provider),
+        )
 
     def configure(self, config: ADFConfig):
         self.bind_config(config)
@@ -55,6 +56,7 @@ class ADF(BaseAnalysis):
         self.n_ref = topology_frame.get_molecule_count(self.ref_type)
         self.n_obs = topology_frame.get_molecule_count(self.obs_type)
         self.hist = HistogramND([self.angle_edges])
+        self.output_stem = channel_stem(self.axis, self.ref_type, self.obs_type, self.get_compound_types())
         self.mark_configured()
 
     def rebuild_runtime_state(self):
@@ -106,14 +108,5 @@ class ADF(BaseAnalysis):
         self.hist.counts /= (self.processed_frames * self.n_ref * self.n_obs)
 
         self.hist.normalize(method="total", total=self.axis.bin_count * 100)
-        fname = build_output_filename(
-            "adf",
-            [
-                format_selection(self.axis.ref_base_labels, self.ref_type.formula if self.axis.ref_base_source == "r" else self.obs_type.formula),
-                format_selection(self.axis.ref_tip_labels, self.ref_type.formula if self.axis.ref_tip_source == "r" else self.obs_type.formula),
-                format_selection(self.axis.obs_base_labels, self.obs_type.formula if self.axis.obs_base_source == "o" else self.ref_type.formula),
-                format_selection(self.axis.obs_tip_labels, self.obs_type.formula if self.axis.obs_tip_source == "o" else self.ref_type.formula),
-            ],
-        )
-        write_histogram_1d(fname, self.hist, headers=["angle/deg", "ADF"])
-        console.success(f"Saved ADF results to {fname}")
+        fname = write_histogram_1d(f"{self.output_stem}.csv", self.hist, headers=["angle/deg", "ADF"])
+        console.success(f"Saved ADF results to {fname.name}")

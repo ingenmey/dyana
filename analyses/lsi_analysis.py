@@ -7,9 +7,8 @@ from scipy.spatial import cKDTree
 
 from analyses.common.base_analysis import BaseAnalysis
 from analyses.common.histogram import HistogramND
-from framework.analysis_params import AtomLabelsParam, BoolParam, CompoundParam, FloatParam, IntParam
 from io_support.console import console
-from io_support.output_writer import build_output_filename, format_selection, write_histogram_1d, write_table
+from io_support.output_writer import selection_name, write_histogram_1d, write_table
 
 
 @dataclass(frozen=True)
@@ -45,57 +44,59 @@ class LSIConfig:
 class LSIAnalysis(BaseAnalysis):
     """Local Structure Index analysis on one site atom per molecule."""
 
-    CONFIG_CLASS = LSIConfig
-    CONFIG_SCHEMA = [
-        CompoundParam(
-            name="compound_index",
-            role="reference",
-            prompt="Choose the site compound (number): ",
-        ),
-        AtomLabelsParam(
-            name="site_labels",
-            role="reference",
-            compound="compound_index",
-            prompt="Which atom(s) define the molecular site? (comma-separated) ",
-        ),
-        FloatParam(
-            name="cutoff",
-            prompt="Neighbour cutoff distance Angstrom: ",
-            default=3.7,
-            minval=0.0,
-        ),
-        IntParam(
-            name="bin_count_local",
-            prompt="Enter the number of bins for local LSI distribution: ",
-            default=100,
-            minval=1,
-        ),
-        FloatParam(
-            name="histogram_min",
-            prompt="Enter the minimum LSI value for the histogram (Angstrom^2): ",
-            default=0.0,
-            minval=0.0,
-        ),
-        FloatParam(
-            name="histogram_max",
-            prompt="Enter the maximum LSI value for the histogram (Angstrom^2): ",
-            default=0.4,
-            minval=0.0,
-        ),
-        BoolParam(
-            name="output_frame_mean",
-            prompt="Write per-frame mean/std/count output?",
-            default=True,
-        ),
-        FloatParam(
-            name="optional_threshold",
-            prompt="Optional LSI threshold for per-frame fractions (Angstrom^2): ",
-            default=None,
-            display_default="None",
-            minval=0.0,
-            allow_none=True,
-        ),
-    ]
+    def prompt_config(self, provider=None):
+        provider = self.get_input_provider(provider)
+        compound_index, compound_type = self.compound_selection(
+            role="site",
+            prompt_text="Choose the site compound (number): ",
+            provider=provider,
+        )
+        site_labels = self.atom_selection(
+            role="site",
+            compound=compound_type,
+            prompt_text="Which atom(s) define the molecular site? (comma-separated) ",
+            provider=provider,
+        )
+        cutoff = provider.ask_float("Neighbor cutoff distance (Angstrom): ", 3.7, minval=1e-12)
+        bin_count_local = provider.ask_int(
+            "Enter the number of bins for local LSI distribution: ", 100, minval=1
+        )
+        histogram_min = provider.ask_float(
+            "Enter the minimum LSI value for the histogram (Angstrom^2): ", 0.0, minval=0.0
+        )
+        histogram_max = provider.ask_float(
+            "Enter the maximum LSI value for the histogram (Angstrom^2): ", 0.4, minval=0.0
+        )
+        output_frame_mean = provider.ask_bool("Write per-frame mean/std/count output?", True)
+
+        while True:
+            answer = provider.ask_str(
+                "Optional LSI threshold for per-frame fractions (Angstrom^2): ",
+                default="",
+                display_default="None",
+            ).strip()
+            if not answer:
+                optional_threshold = None
+                break
+            try:
+                optional_threshold = float(answer)
+            except ValueError:
+                console.warn("Please enter a non-negative number or leave blank.")
+                continue
+            if optional_threshold >= 0:
+                break
+            console.warn("Please enter a non-negative number or leave blank.")
+
+        return LSIConfig(
+            compound_index=compound_index,
+            site_labels=site_labels,
+            cutoff=cutoff,
+            bin_count_local=bin_count_local,
+            histogram_min=histogram_min,
+            histogram_max=histogram_max,
+            output_frame_mean=output_frame_mean,
+            optional_threshold=optional_threshold,
+        )
 
     def configure(self, config: LSIConfig):
         self.bind_config(config)
@@ -115,6 +116,7 @@ class LSIAnalysis(BaseAnalysis):
         self.rebuild_runtime_state()
         if self.site_indices.size < 3:
             raise ValueError("LSI requires at least three molecular sites in the initial frame.")
+        self.output_selection = selection_name(("r", self.selection_entries({self.compound_index: self.site_labels})))
         self.mark_configured()
 
     def rebuild_runtime_state(self):
@@ -216,7 +218,6 @@ class LSIAnalysis(BaseAnalysis):
             self.frame_rows.append(tuple(row))
 
     def postprocess(self):
-        filename_part = format_selection(self.site_labels, self.compound_type.formula)
         has_data = self.local_hist.counts.sum() > 0
 
         if not has_data:
@@ -224,15 +225,13 @@ class LSIAnalysis(BaseAnalysis):
             return
 
         self.local_hist.normalize(field="count", method="total", total=100)
-        local_filename = build_output_filename("lsi_local", [filename_part])
-        write_histogram_1d(local_filename, self.local_hist, headers=["LSI/Angstrom^2", "P(LSI)"])
-        console.success(f"Saved local LSI distribution to {local_filename}")
+        local_filename = write_histogram_1d(f"lsi_local_{self.output_selection}.csv", self.local_hist, headers=["LSI/Angstrom^2", "P(LSI)"])
+        console.success(f"Saved local LSI distribution to {local_filename.name}")
 
         if self.output_frame_mean:
             headers = ["frame", "mean_LSI", "std_LSI", "count"]
             if self.optional_threshold is not None:
                 headers.extend(["fraction_below_threshold", "fraction_above_threshold"])
 
-            global_filename = build_output_filename("lsi_global", [filename_part])
-            write_table(global_filename, headers=headers, data=self.frame_rows)
-            console.success(f"Saved per-frame LSI statistics to {global_filename}")
+            global_filename = write_table(f"lsi_global_{self.output_selection}.csv", headers=headers, data=self.frame_rows)
+            console.success(f"Saved per-frame LSI statistics to {global_filename.name}")

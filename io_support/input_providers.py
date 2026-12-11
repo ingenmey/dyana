@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from collections import deque
 from pathlib import Path
 
 from io_support.console import console, strip_ansi
@@ -10,6 +11,26 @@ from io_support.console import console, strip_ansi
 
 class InputProvider(ABC):
     """Abstract prompt/input provider."""
+
+    def __init__(self, log_path=None):
+        self.log_file = None
+        if log_path:
+            self.set_log_file(log_path)
+
+    def set_log_file(self, log_path):
+        self.close()
+        path = Path(log_path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        self.log_file = open(path, "w", buffering=1, encoding="utf-8")
+
+    def close(self):
+        if self.log_file:
+            self.log_file.close()
+            self.log_file = None
+
+    def _write_log(self, question, answer):
+        if self.log_file:
+            self.log_file.write(f"# {strip_ansi(question).strip()}\n{answer}\n")
 
     @abstractmethod
     def ask_str(self, question: str, default=None, display_default=None) -> str:
@@ -77,22 +98,6 @@ class InputProvider(ABC):
 class InteractiveInputProvider(InputProvider):
     """Prompt through stdin/stdout."""
 
-    def __init__(self, log_path=None):
-        self.log_file = None
-        if log_path:
-            self.set_log_file(log_path)
-
-    def set_log_file(self, log_path):
-        self.close()
-        path = Path(log_path)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        self.log_file = open(path, "w", buffering=1, encoding="utf-8")
-
-    def close(self):
-        if self.log_file:
-            self.log_file.close()
-            self.log_file = None
-
     def ask_str(self, question: str, default=None, display_default=None) -> str:
         question = _format_question(question, default, display_default)
         while True:
@@ -105,74 +110,36 @@ class InteractiveInputProvider(InputProvider):
 
             console.log_reply(answer)
 
-            if answer:
+            if answer or default is not None:
                 self._write_log(question, answer)
-                return answer
-            if default is not None:
-                self._write_log(question, "")
-                return default
+                return answer if answer else default
             console.warn("Invalid input. Try again.")
-
-    def _write_log(self, question, answer):
-        if self.log_file:
-            self.log_file.write(f"# {strip_ansi(question).strip()}\n{answer}\n")
-            self.log_file.flush()
 
 
 class FileInputProvider(InputProvider):
     """Read prompt answers from a scripted input file, falling back to another provider."""
 
     def __init__(self, file_path=None, fallback: InputProvider | None = None, log_path=None, lines=None):
-        if lines is not None:
-            self.lines = list(lines)
-        elif file_path is not None:
-            with open(file_path, "r", encoding="utf-8") as fin:
-                self.lines = fin.read().splitlines()
-        else:
-            self.lines = []
+        if lines is None and file_path is not None:
+            lines = Path(file_path).read_text(encoding="utf-8").splitlines()
+        self.lines = deque(lines if lines is not None else ())
         self.fallback = fallback or InteractiveInputProvider()
-        self.log_file = None
-        if log_path:
-            self.set_log_file(log_path)
-
-    def set_log_file(self, log_path):
-        self.close()
-        path = Path(log_path)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        self.log_file = open(path, "w", buffering=1, encoding="utf-8")
-
-    def close(self):
-        if self.log_file:
-            self.log_file.close()
-            self.log_file = None
+        super().__init__(log_path)
 
     def ask_str(self, question: str, default=None, display_default=None) -> str:
         question = _format_question(question, default, display_default)
-        answer = self._read_next_input_line()
-        if answer is None:
-            fallback_answer = self.fallback.ask_str(question, default=default, display_default="")
-            self._write_log(question, "" if fallback_answer == default else fallback_answer)
-            return fallback_answer
-
-        console.plain(f"{question} {answer}")
-        self._write_log(question, answer)
-        if answer:
-            return answer
-        if default is not None:
-            return default
-        return self.fallback.ask_str(question, default=default, display_default="")
-
-    def _read_next_input_line(self):
         while self.lines and self.lines[0].startswith("#"):
-            self.lines.pop(0)
+            self.lines.popleft()
         if self.lines:
-            return self.lines.pop(0).strip()
-        return None
+            answer = self.lines.popleft().strip()
+            console.plain(f"{question} {answer}")
+            if answer or default is not None:
+                self._write_log(question, answer)
+                return answer if answer else default
 
-    def _write_log(self, question, answer):
-        if self.log_file:
-            self.log_file.write(f"# {strip_ansi(question).strip()}\n{answer}\n")
-            self.log_file.flush()
+        answer = self.fallback.ask_str(question, default=default, display_default="")
+        self._write_log(question, "" if answer == default else answer)
+        return answer
 
 
 class NullInputProvider(InputProvider):

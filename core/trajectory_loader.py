@@ -57,7 +57,6 @@ class BaseTrajectory(ABC):
     def __init__(self, fin, box_size: np.ndarray):
         self.fin = fin
         self.box_size = np.array(box_size, dtype=float)
-        self.half_box_size = self.box_size / 2.0
 
         self.box_x, self.box_y, self.box_z = self.box_size
         self.n_atoms = 0
@@ -227,10 +226,9 @@ class BaseTrajectory(ABC):
             compound_key = (formula, tuple(bond_types), graph_hash)
             grouped.setdefault(compound_key, []).append(molecule)
 
-        sorted_keys = sorted(grouped, key=self._compound_sort_key)
         return [
             MoleculeGroup(key=key, formula=key[0], members=tuple(grouped[key]))
-            for key in sorted_keys
+            for key in sorted(grouped)
         ]
 
     def _build_registry_and_frame(self, groups: list[MoleculeGroup]) -> tuple[CompoundTypeRegistry, TopologyFrame]:
@@ -388,10 +386,6 @@ class BaseTrajectory(ABC):
 
         return id_to_label, label_to_id
 
-    def _compound_sort_key(self, compound_key: tuple) -> tuple:
-        formula, bond_types, graph_hash = compound_key
-        return (formula, bond_types, graph_hash)
-
 
 class XYZTrajectory(BaseTrajectory):
     def read_frame(self):
@@ -455,7 +449,6 @@ class LAMMPSTrajectory(BaseTrajectory):
             box_lengths.append(upper - lower)
 
         self.box_size = np.array(box_lengths, dtype=float)
-        self.half_box_size = self.box_size / 2.0
         self.box_x, self.box_y, self.box_z = self.box_size
 
         line = self.fin.readline().strip()

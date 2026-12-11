@@ -1,12 +1,14 @@
 from __future__ import annotations
 
+from contextlib import contextmanager
+
 import numpy as np
 
 from core.trajectory_loader import load_trajectory
 from io_support.console import console
 from io_support.input_providers import InteractiveInputProvider
+from io_support.output_writer import resolve_output_path
 from workflow.prepared_setup import (
-    apply_prepared_setup,
     build_prepared_setup,
     load_prepared_setup,
     save_prepared_setup,
@@ -14,7 +16,7 @@ from workflow.prepared_setup import (
 )
 
 
-def draw_compound_graph(compound_type, compound_id_for_output: int = 0):
+def draw_compound_graph(compound_type, compound_id_for_output: int):
     """Render one compound-type graph to a PDF file."""
     import matplotlib.pyplot as plt
     import networkx as nx
@@ -51,8 +53,11 @@ def draw_compound_graph(compound_type, compound_id_for_output: int = 0):
         width=2.0,
     )
 
-    plt.savefig(f"compound{compound_id_for_output}.pdf", format="pdf")
-    plt.close()
+    try:
+        path = resolve_output_path(f"compound{compound_id_for_output}.pdf", rotate=True)
+        plt.savefig(path, format="pdf")
+    finally:
+        plt.close()
 
 
 class WorkflowPrompts:
@@ -61,71 +66,49 @@ class WorkflowPrompts:
     def __init__(self, input_provider=None):
         self.input_provider = input_provider or InteractiveInputProvider()
 
-    def prompt_cell_vectors(self, traj_format, provider=None):
-        input_provider = provider or self.input_provider
-        if traj_format != "xyz":
-            return np.array([0.0, 0.0, 0.0])
-
-        box_x = input_provider.ask_float("Enter cell vector length in X dimension (in Angstrom): ", minval=0.0)
-        box_y = input_provider.ask_float("Enter cell vector length in Y dimension (in Angstrom): ", minval=0.0)
-        box_z = input_provider.ask_float("Enter cell vector length in Z dimension (in Angstrom): ", minval=0.0)
-        return np.array([box_x, box_y, box_z], dtype=float)
-
-    def prepare_trajectory(self, traj_file, traj_format, provider=None, save_prepared_setup_path=None):
-        input_provider = provider or self.input_provider
+    def prepare_trajectory(self, traj_file, traj_format, *, save_prepared_setup_path=None, fin=None):
         console.section("Topology Setup")
-        cell_vectors = self.prompt_cell_vectors(traj_format, provider=input_provider)
-        traj = self._load_initial_trajectory(traj_file, traj_format, cell_vectors)
-
-        box_size = traj.box_size
-        console.plain("")
-        console.key_value(
-            "Cell vectors",
-            f"a={box_size[0]:.4f}  b={box_size[1]:.4f}  c={box_size[2]:.4f}",
-        )
-        console.plain("")
-        console.info("Running compound recognition...")
-        console.plain("")
-
-        self.process_compounds(traj, provider=input_provider)
-        if save_prepared_setup_path is not None:
-            prepared_setup = build_prepared_setup(traj, traj_file, traj_format, cell_vectors)
-            save_prepared_setup(save_prepared_setup_path, prepared_setup)
-            console.success(f"Saved prepared setup to {save_prepared_setup_path}")
+        cell_vectors = np.zeros(3)
+        if traj_format == "xyz":
+            for i, axis in enumerate("XYZ"):
+                cell_vectors[i] = self.input_provider.ask_float(
+                    f"Enter cell vector length in {axis} dimension (in Angstrom): ", minval=0.0
+                )
+        with self._open_trajectory(traj_file, traj_format, cell_vectors, fin) as traj:
+            console.plain("")
+            self._print_box(traj)
+            console.plain("")
+            self.process_compounds(traj)
+            if save_prepared_setup_path is not None:
+                prepared_setup = build_prepared_setup(traj, traj_file, traj_format, cell_vectors)
+                save_prepared_setup(save_prepared_setup_path, prepared_setup)
+                console.success(f"Saved prepared setup to {save_prepared_setup_path}")
         return traj
 
-    def prepare_trajectory_from_setup(self, traj_file, prepared_setup_path):
+    def prepare_trajectory_from_setup(self, traj_file, prepared_setup_path, *, fin=None):
         console.section("Topology Setup")
         console.info(f"Loading prepared setup from {prepared_setup_path}")
         prepared_setup = load_prepared_setup(prepared_setup_path)
-        recipe = prepared_setup.recipe
-        traj_format = recipe["trajectory_format"]
-        cell_vectors = np.array(recipe["cell_vectors"], dtype=float)
-
-        traj = self._load_initial_trajectory(traj_file, traj_format, cell_vectors)
-        apply_prepared_setup(traj, prepared_setup)
-        traj.rebuild_topology()
-        validate_prepared_setup(traj, prepared_setup)
-        console.key_value(
-            "Cell vectors",
-            f"a={traj.box_size[0]:.4f}  b={traj.box_size[1]:.4f}  c={traj.box_size[2]:.4f}",
-        )
-        console.success("Prepared setup matches the current trajectory topology.")
+        recipe = prepared_setup["recipe"]
+        with self._open_trajectory(traj_file, recipe["trajectory_format"], recipe["cell_vectors"], fin) as traj:
+            traj.forbidden_bonds = {tuple(sorted(pair)) for pair in recipe["forbidden_bonds"]}
+            traj.rebuild_topology()
+            validate_prepared_setup(traj, prepared_setup)
+            self._print_box(traj)
+            console.success("Prepared setup matches the current trajectory topology.")
         return traj
 
-    def process_compounds(self, traj, provider=None):
-        input_provider = provider or self.input_provider
+    def process_compounds(self, traj):
+        input_provider = self.input_provider
         frame_idx = 0
-        traj.rebuild_topology()
 
         while True:
-            compound_types = list(traj.topology_frame.get_compound_types())
-            self._print_compound_summary(traj, compound_types)
-
-            for i, compound_type in enumerate(compound_types):
-                console.plain("")
-                console.plain(f"Compound {i + 1} ({compound_type.formula}) bond length matrix:")
-                self._print_bond_length_matrix(traj, compound_type)
+            console.info("Running compound recognition...")
+            console.plain("")
+            traj.rebuild_topology()
+            console.plain("Detected compound types:")
+            compound_types = traj.topology_frame.get_compound_types()
+            self._print_compounds(traj, compound_types, show_bonds=True)
 
             console.plain("")
             should_draw_compounds = input_provider.ask_bool("Draw compounds to PDF?", False)
@@ -138,31 +121,26 @@ class WorkflowPrompts:
                 if frame_idx > 0:
                     traj.rewind_to_first_frame()
                 console.success("Accepted compound list.")
-                break
+                return
 
             should_break = input_provider.ask_int(
                 "Break bonds (1) or repeat molecule recognition at specific frame (2)?",
                 1,
             )
             if should_break == 1:
-                self.break_bonds(traj, provider=input_provider)
+                self.break_bonds(traj)
             else:
-                frame_idx = self.skip_to_frame(traj, frame_idx, provider=input_provider)
+                frame_idx = self.skip_to_frame(traj, frame_idx)
 
             console.plain("")
-            console.info("Running compound recognition...")
-            console.plain("")
-            traj.rebuild_topology()
 
-    def break_bonds(self, traj, provider=None):
-        input_provider = provider or self.input_provider
+    def break_bonds(self, traj):
+        input_provider = self.input_provider
         while True:
             console.plain("")
             console.plain("Current compounds:")
-            compound_types = list(traj.topology_frame.get_compound_types())
-            for i, compound_type in enumerate(compound_types, start=1):
-                count = traj.topology_frame.get_molecule_count(compound_type)
-                console.key_value(str(i), f"{compound_type.formula} (Number: {count})", indent=2)
+            compound_types = traj.topology_frame.get_compound_types()
+            self._print_compounds(traj, compound_types)
 
             comp_id = input_provider.ask_int("Which compound to modify?", -1, "[done]") - 1
             if comp_id < 0:
@@ -170,7 +148,7 @@ class WorkflowPrompts:
 
             try:
                 compound_type = compound_types[comp_id]
-            except (ValueError, IndexError):
+            except IndexError:
                 console.warn("Invalid compound number.")
                 continue
 
@@ -198,9 +176,8 @@ class WorkflowPrompts:
 
             console.success(f"Added forbidden bond between {atom1} and {atom2}.")
 
-    def skip_to_frame(self, traj, frame_idx, provider=None):
-        input_provider = provider or self.input_provider
-        target_frame = input_provider.ask_int("Skip to which frame?", 0)
+    def skip_to_frame(self, traj, frame_idx):
+        target_frame = self.input_provider.ask_int("Skip to which frame?", 0)
 
         if target_frame > frame_idx:
             nframes = target_frame - frame_idx
@@ -215,11 +192,22 @@ class WorkflowPrompts:
 
         return frame_idx
 
-    def _load_initial_trajectory(self, traj_file, traj_format, cell_vectors):
-        fin = open(traj_file, "r")
-        traj = load_trajectory(fin, traj_format, cell_vectors)
-        traj.read_frame()
-        return traj
+    @contextmanager
+    def _open_trajectory(self, traj_file, traj_format, cell_vectors, fin=None):
+        """Close on setup failure; ownership passes to the caller on success."""
+        if fin is None:
+            fin = open(traj_file, "r")
+        try:
+            traj = load_trajectory(fin, traj_format, cell_vectors)
+            traj.read_frame()
+            yield traj
+        except BaseException:
+            fin.close()
+            raise
+
+    def _print_box(self, traj):
+        a, b, c = traj.box_size
+        console.key_value("Cell vectors", f"a={a:.4f}  b={b:.4f}  c={c:.4f}")
 
     def _add_forbidden_bonds_for_local_pairs(self, traj, compound_type, local_pairs):
         molecule_atom_ids = traj.topology_frame.get_molecule_atom_ids(compound_type)
@@ -229,32 +217,23 @@ class WorkflowPrompts:
                 global_idx2 = int(atom_ids[local_idx2])
                 traj.forbidden_bonds.add((min(global_idx1, global_idx2), max(global_idx1, global_idx2)))
 
-    def _print_compound_summary(self, traj, compound_types):
-        console.plain("Detected compound types:")
-        for i, compound_type in enumerate(compound_types):
+    def _print_compounds(self, traj, compound_types, *, show_bonds=False):
+        for i, compound_type in enumerate(compound_types, start=1):
             count = traj.topology_frame.get_molecule_count(compound_type)
-            console.key_value(str(i + 1), f"{compound_type.formula} (Number: {count})", indent=2)
+            console.key_value(str(i), f"{compound_type.formula} (Number: {count})", indent=2)
 
-    def _print_bond_length_matrix(self, traj, compound_type):
-        bond_lengths = traj.topology_frame.get_average_bond_lengths(
-            compound_type,
-            traj.coords,
-            traj.box_size,
-        )
-
-        labels = list(compound_type.canonical_labels)
-        size = len(labels)
-        matrix = [["-  " for _ in range(size)] for _ in range(size)]
-        label_to_index = {label: idx for idx, label in enumerate(labels)}
-
-        for bond, length in bond_lengths.items():
-            label1, label2 = bond.split()
-            idx1, idx2 = label_to_index[label1], label_to_index[label2]
-            matrix[idx1][idx2] = f"{length:.4f}"
-            matrix[idx2][idx1] = f"{length:.4f}"
-
-        header = " ".join(f"{label:>8}" for label in labels)
-        console.plain(f"     {header}")
-        for idx, label in enumerate(labels):
-            row = " ".join(f"{val:>8}" for val in matrix[idx])
-            console.plain(f"{label:>5} {row}")
+        if not show_bonds:
+            return
+        for i, compound_type in enumerate(compound_types, start=1):
+            console.plain("")
+            console.plain(f"Compound {i} ({compound_type.formula}) bond length matrix:")
+            bond_lengths = traj.topology_frame.get_average_bond_lengths(compound_type, traj.coords, traj.box_size)
+            labels = compound_type.canonical_labels
+            distances = {}
+            for bond, length in bond_lengths.items():
+                a, b = bond.split()
+                distances[a, b] = distances[b, a] = f"{length:.4f}"
+            console.plain("     " + " ".join(f"{label:>8}" for label in labels))
+            for a in labels:
+                row = " ".join(f"{distances.get((a, b), '-  '):>8}" for b in labels)
+                console.plain(f"{a:>5} {row}")

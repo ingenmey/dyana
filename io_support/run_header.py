@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import configparser
 import importlib.metadata
 from dataclasses import dataclass
 from datetime import datetime
@@ -23,19 +22,6 @@ def _resolve_absolute_path(path: str | Path) -> str:
     return str(Path(path).expanduser().resolve(strict=False))
 
 
-def resolve_dyana_version() -> str:
-    """Return the installed Dyana version or fall back to setup metadata."""
-    try:
-        return importlib.metadata.version("dyana")
-    except importlib.metadata.PackageNotFoundError:
-        setup_cfg = Path(__file__).resolve().parents[1] / "setup.cfg"
-        if setup_cfg.exists():
-            parser = configparser.ConfigParser()
-            parser.read(setup_cfg, encoding="utf-8")
-            return parser.get("metadata", "version", fallback="unknown")
-        return "unknown"
-
-
 def format_started_at() -> str:
     """Return a local timestamp for the start of an interactive run."""
     return datetime.now().astimezone().strftime("%Y-%m-%d %H:%M:%S %Z")
@@ -52,7 +38,10 @@ def build_run_header(
     prepared_setup: str | Path | None = None,
 ) -> RunHeader:
     """Build the supported run-header title and lines."""
-    version = resolve_dyana_version()
+    try:
+        version = importlib.metadata.version("dyana")
+    except importlib.metadata.PackageNotFoundError:
+        version = "uninstalled"
     trajectory_path = _resolve_absolute_path(traj_file)
     header_lines = [
         f"Started: {format_started_at()}",

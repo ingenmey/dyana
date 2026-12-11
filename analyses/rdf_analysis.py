@@ -7,12 +7,11 @@ from dataclasses import dataclass
 import numpy as np
 
 from analyses.common.base_analysis import BaseAnalysis
-from analyses.common.channel_specs import DistanceSpec, build_distance_channel, distance_spec_schema
+from analyses.common.channel_specs import DistanceSpec, build_distance_channel, channel_stem, prompt_distance_spec
 from analyses.common.histogram import HistogramND
 from analyses.common.reference_channels import radial_shell_volumes
-from framework.analysis_params import CompoundParam
 from io_support.console import console
-from io_support.output_writer import build_output_filename, format_selection, write_histogram_1d
+from io_support.output_writer import write_histogram_1d
 
 
 @dataclass(frozen=True)
@@ -30,11 +29,13 @@ class RDFConfig:
 class RDF(BaseAnalysis):
     """Radial distribution function analysis."""
 
-    CONFIG_CLASS = RDFConfig
-    CONFIG_SCHEMA = [
-        CompoundParam(name="ref_compound_index", role="reference"),
-        distance_spec_schema(name="axis", label="the RDF distance channel"),
-    ]
+    def prompt_config(self, provider=None):
+        provider = self.get_input_provider(provider)
+        ref_compound_index, ref_type = self.compound_selection(role="reference", provider=provider)
+        return RDFConfig(
+            ref_compound_index=ref_compound_index,
+            axis=prompt_distance_spec(self, ref_type, "the RDF distance channel", provider),
+        )
 
     def configure(self, config: RDFConfig):
         self.bind_config(config)
@@ -51,6 +52,7 @@ class RDF(BaseAnalysis):
         self.n_obs = int(self.obs_indices.size)
         self.hist = HistogramND([self.channel.bin_edges], "linear")
         self.box_volume = np.prod(self.traj.box_size)
+        self.output_stem = channel_stem(self.axis, self.ref_type, self.obs_type, self.get_compound_types())
         self.mark_configured()
 
     def rebuild_runtime_state(self):
@@ -103,13 +105,6 @@ class RDF(BaseAnalysis):
         number_integral = obs_density * np.cumsum(self.hist.counts * shell_volumes)
         self.hist.data["number_integral"] = number_integral
 
-        fname = build_output_filename(
-            "rdf",
-            [
-                format_selection(self.axis.ref_labels, self.ref_type.formula),
-                format_selection(self.axis.obs_labels, self.obs_type.formula),
-            ],
-        )
-        write_histogram_1d(fname, self.hist, headers=["r/Angstrom", "g(r)", "N(r)"], fields=["count", "number_integral"])
+        fname = write_histogram_1d(f"{self.output_stem}.csv", self.hist, headers=["r/Angstrom", "g(r)", "N(r)"], fields=["count", "number_integral"])
 
-        console.success(f"Saved RDF results to {fname}")
+        console.success(f"Saved RDF results to {fname.name}")

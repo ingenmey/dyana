@@ -1,15 +1,14 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import numpy as np
 from scipy.spatial import cKDTree
 
 from analyses.common.base_analysis import BaseAnalysis
 from core.geometry import minimum_image
-from framework.analysis_params import AtomLabelsParam, BoolParam, CompoundParam, FloatParam, ForEach, Group, IntParam
 from io_support.console import console
-from io_support.output_writer import build_output_filename, write_table
+from io_support.output_writer import selection_name, write_table
 
 
 @dataclass(frozen=True)
@@ -32,18 +31,32 @@ class PercolationCompoundSelection:
 @dataclass(frozen=True)
 class PercolationConfig:
     compounds: list[PercolationCompoundSelection]
+    restrict_seeds: bool = False
+    seed_compound_indices: list[int] = field(default_factory=list)
     cutoff: float = 2.5
     max_depth: int = 5
-    use_alternating: bool = False
+    direction: int = 0
     fit_min_depth: int = 2
     fit_max_depth: int = -1
 
     def __post_init__(self):
         object.__setattr__(self, "compounds", _normalize_compounds(self.compounds))
+        seed_indices = [int(index) for index in self.seed_compound_indices]
+        if len(seed_indices) != len(set(seed_indices)):
+            raise ValueError("seed_compound_indices must not contain duplicates.")
+        if self.restrict_seeds and not seed_indices:
+            raise ValueError("At least one seed compound is required when seed restriction is enabled.")
+        if not self.restrict_seeds and seed_indices:
+            raise ValueError("seed_compound_indices must be empty when seed restriction is disabled.")
+        if not set(seed_indices).issubset(compound.compound_index for compound in self.compounds):
+            raise ValueError("Seed compounds must be included in the percolation network.")
+        object.__setattr__(self, "seed_compound_indices", seed_indices)
         if self.cutoff <= 0:
             raise ValueError("cutoff must be > 0.")
         if self.max_depth < 1:
             raise ValueError("max_depth must be >= 1.")
+        if self.direction not in {0, 1, 2}:
+            raise ValueError("direction must be 0 (undirected), 1 (donor-to-acceptor), or 2 (acceptor-to-donor).")
         if self.fit_min_depth < 1:
             raise ValueError("fit_min_depth must be >= 1.")
         if self.fit_max_depth != -1 and self.fit_max_depth < self.fit_min_depth:
@@ -57,15 +70,6 @@ def _normalize_compounds(compounds: list[PercolationCompoundSelection]) -> list[
     if len(indices) != len(set(indices)):
         raise ValueError("compounds must not repeat the same compound index.")
     return list(compounds)
-
-
-def _build_compounds(compound_indices, compounds):
-    if not compound_indices:
-        raise ValueError("At least one compound must be selected.")
-    compounds = _normalize_compounds(compounds)
-    if {int(index) for index in compound_indices} != {compound.compound_index for compound in compounds}:
-        raise ValueError("Compound selections do not match the chosen compound indices.")
-    return compounds
 
 
 def _fit_power_law(x, y):
@@ -99,79 +103,88 @@ def _count_components(neighbours):
 class PercolationAnalysis(BaseAnalysis):
     """Hydrogen-bond percolation pathway analysis."""
 
-    CONFIG_CLASS = PercolationConfig
-    CONFIG_SCHEMA = [
-        Group(
-            name="compounds",
-            config_class=_build_compounds,
-            steps=[
-                CompoundParam(
-                    name="compound_indices",
-                    role="included",
+    def prompt_config(self, provider=None):
+        provider = self.get_input_provider(provider)
+        compounds = []
+        for index, compound in self.compound_selection(
+            role="included",
+            multi=True,
+            prompt_text="Choose the compounds to include in the percolation analysis (comma-separated numbers): ",
+            provider=provider,
+        ):
+            compounds.append(
+                PercolationCompoundSelection(
+                    compound_index=index,
+                    acceptor_labels=self.atom_selection(
+                        compound=compound,
+                        prompt_text="Which atom(s) in compound {compound_num} ({compound_name}) are acceptors? "
+                        "(comma-separated, blank for none) ",
+                        allow_empty=True,
+                        provider=provider,
+                    ),
+                    proton_labels=self.atom_selection(
+                        compound=compound,
+                        prompt_text="Which hydrogen atom(s) in compound {compound_num} ({compound_name}) can be donated? "
+                        "(comma-separated, blank for none) ",
+                        allow_empty=True,
+                        provider=provider,
+                    ),
+                )
+            )
+
+        restrict_seeds = provider.ask_bool("Restrict pathway seeds to selected compounds?", False)
+        seed_compound_indices = []
+        if restrict_seeds:
+            seed_compound_indices = [
+                index
+                for index, _ in self.compound_selection(
+                    role="seed",
                     multi=True,
-                    prompt="Choose the compounds to include in the percolation analysis (comma-separated numbers): ",
-                ),
-                ForEach(
-                    source="compound_indices",
-                    item_name="compound_index",
-                    steps=[
-                        AtomLabelsParam(
-                            name="acceptor_labels",
-                            role="acceptor",
-                            compound="compound_index",
-                            prompt="Which atom(s) in compound {compound_num} ({compound_name}) are acceptors? (comma-separated, blank for none) ",
-                            allow_empty=True,
-                        ),
-                        AtomLabelsParam(
-                            name="proton_labels",
-                            role="proton",
-                            compound="compound_index",
-                            prompt="Which hydrogen atom(s) in compound {compound_num} ({compound_name}) can be donated? (comma-separated, blank for none) ",
-                            allow_empty=True,
-                        ),
-                    ],
-                    collect_as="compounds",
-                    collect_mode="list",
-                    config_class=PercolationCompoundSelection,
-                    include_item_as="compound_index",
-                ),
-            ],
-        ),
-        FloatParam(
-            name="cutoff",
-            prompt="Enter the hydrogen-bond cutoff distance (Angstrom): ",
-            default=2.5,
-            minval=1e-12,
-        ),
-        IntParam(
-            name="max_depth",
-            prompt="Enter the maximum number of hydrogen-bond steps to consider: ",
-            default=5,
-            minval=1,
-        ),
-        BoolParam(
-            name="use_alternating",
-            prompt="Limit pathways to alternating donor-to-acceptor chains?",
-            default=False,
-        ),
-        IntParam(
-            name="fit_min_depth",
-            prompt="Enter the minimum fit depth: ",
-            default=2,
-            minval=1,
-        ),
-        IntParam(
-            name="fit_max_depth",
-            prompt="Enter the maximum fit depth (-1 for no limit): ",
-            default=-1,
-            display_default="all",
-            minval=-1,
-        ),
-    ]
+                    prompt_text="Choose the seed compounds (comma-separated numbers): ",
+                    provider=provider,
+                )
+            ]
+
+        return PercolationConfig(
+            compounds=compounds,
+            restrict_seeds=restrict_seeds,
+            seed_compound_indices=seed_compound_indices,
+            cutoff=provider.ask_float(
+                "Enter the hydrogen-bond cutoff distance (Angstrom): ", 2.5, minval=1e-12
+            ),
+            max_depth=provider.ask_int(
+                "Enter the maximum number of hydrogen-bond steps to consider: ", 5, minval=1
+            ),
+            direction=provider.ask_int(
+                "Choose the pathway direction (0: undirected, 1: donor-to-acceptor, 2: acceptor-to-donor): ",
+                0,
+                minval=0,
+                maxval=2,
+            ),
+            fit_min_depth=provider.ask_int("Enter the minimum fit depth: ", 2, minval=1),
+            fit_max_depth=provider.ask_int(
+                "Enter the maximum fit depth (-1 for no limit): ",
+                -1,
+                display_default="all",
+                minval=-1,
+            ),
+        )
 
     def configure(self, config: PercolationConfig):
         self.bind_config(config)
         self.compound_specs = self._resolve_compound_specs(self.compounds)
+        acceptors = self.selection_entries({c.compound_index: c.acceptor_labels for c in self.compounds if c.acceptor_labels})
+        donors = self.selection_entries({c.compound_index: c.proton_labels for c in self.compounds if c.proton_labels})
+        seeds = self.selection_entries(dict.fromkeys(self.seed_compound_indices, []))
+        compounds, sites = selection_name(("a", acceptors), ("d", donors)).split("_[", 1)
+        seed_part = "_seed-" + "+".join(token for token, _ in seeds) if seeds else ""
+        self.output_selection = f"{compounds}{seed_part}_[{sites.replace('_', ']_[')}"
+        selected_seed_indices = set(self.seed_compound_indices) if self.restrict_seeds else set()
+        self.seed_keys = {
+            key
+            for compound, (key, _, _) in zip(self.compounds, self.compound_specs)
+            if not selected_seed_indices or compound.compound_index in selected_seed_indices
+        }
         self.rebuild_runtime_state()
 
         if self.n_nodes == 0:
@@ -180,8 +193,11 @@ class PercolationAnalysis(BaseAnalysis):
             raise ValueError("No acceptor atoms matched the selected compounds and labels in the initial frame.")
         if self.proton_indices.size == 0:
             raise ValueError("No proton atoms matched the selected compounds and labels in the initial frame.")
+        if self.seed_ids.size == 0:
+            raise ValueError("No molecules matched the selected seed compounds in the initial frame.")
 
         self.depth_counts = np.zeros(self.max_depth, dtype=np.float64)
+        self.reach_counts = np.zeros(self.max_depth, dtype=np.int64)
         self.shell_r2_sum = np.zeros(self.max_depth, dtype=np.float64)
         self.shell_r2_count = np.zeros(self.max_depth, dtype=np.int64)
         self.total_seeds = 0
@@ -199,7 +215,11 @@ class PercolationAnalysis(BaseAnalysis):
         self.branch_count = 0
         self.loop_density_sum = 0.0
         self.loop_density_count = 0
-        self.mode_label = "alternating" if self.use_alternating else "network"
+        self.mode_label = {
+            0: "undir",
+            1: "don-acc",
+            2: "acc-don",
+        }[self.direction]
         self.mark_configured()
 
     def _resolve_compound_specs(self, compounds):
@@ -243,6 +263,7 @@ class PercolationAnalysis(BaseAnalysis):
         proton_parts = []
         proton_owner_parts = []
         representative_parts = []
+        seed_parts = []
         next_node = 0
 
         for compound_key, acceptor_local_indices, proton_local_indices in self.compound_specs:
@@ -256,6 +277,8 @@ class PercolationAnalysis(BaseAnalysis):
                 continue
 
             owner_ids = np.arange(next_node, next_node + molecule_count, dtype=np.int32)
+            if compound_key in self.seed_keys:
+                seed_parts.append(owner_ids)
             if acceptor_local_indices:
                 acceptor_atom_ids = (
                     molecule_atom_ids[:, list(acceptor_local_indices)].reshape(-1).astype(np.int32, copy=False)
@@ -291,6 +314,7 @@ class PercolationAnalysis(BaseAnalysis):
         self.representative_atom_ids = (
             np.concatenate(representative_parts) if representative_parts else np.empty(0, dtype=np.int32)
         )
+        self.seed_ids = np.concatenate(seed_parts) if seed_parts else np.empty(0, dtype=np.int32)
 
     def post_compound_update(self):
         self.rebuild_runtime_state()
@@ -303,35 +327,35 @@ class PercolationAnalysis(BaseAnalysis):
         tree = cKDTree(self.traj.coords[self.acceptor_indices], boxsize=self.traj.box_size)
         nearby_acceptors = tree.query_ball_point(self.traj.coords[self.proton_indices], r=self.cutoff)
         neighbours = [set() for _ in range(self.n_nodes)]
-        in_degrees = np.zeros(self.n_nodes, dtype=np.int32) if self.use_alternating else None
 
         for proton_position, acceptor_positions in enumerate(nearby_acceptors):
-            source = int(self.proton_owner_ids[proton_position])
+            donor = int(self.proton_owner_ids[proton_position])
             for acceptor_position in acceptor_positions:
-                target = int(self.acceptor_owner_ids[acceptor_position])
-                if target == source:
+                acceptor = int(self.acceptor_owner_ids[acceptor_position])
+                if acceptor == donor:
                     continue
-                if target in neighbours[source]:
-                    continue
-                neighbours[source].add(target)
-                if self.use_alternating:
-                    in_degrees[target] += 1
+                if self.direction == 2:
+                    source, target = acceptor, donor
                 else:
+                    source, target = donor, acceptor
+                neighbours[source].add(target)
+                if self.direction == 0:
                     neighbours[target].add(source)
 
-        out_degrees = np.array([len(nbrs) for nbrs in neighbours], dtype=np.int32)
-        self.out_degree_sum += float(out_degrees.sum())
-        self.out_degree_count += int(len(out_degrees))
-        self.out_degree2_count += int(np.count_nonzero(out_degrees == 2))
-        self.out_branch_count += int(np.count_nonzero(out_degrees >= 3))
-
-        if self.use_alternating:
+        degrees = np.array([len(nbrs) for nbrs in neighbours], dtype=np.int32)
+        if self.direction != 0:
+            in_degrees = np.zeros(self.n_nodes, dtype=np.int32)
+            for targets in neighbours:
+                in_degrees[list(targets)] += 1
+            self.out_degree_sum += float(degrees.sum())
+            self.out_degree_count += int(len(degrees))
+            self.out_degree2_count += int(np.count_nonzero(degrees == 2))
+            self.out_branch_count += int(np.count_nonzero(degrees >= 3))
             self.in_degree_sum += float(in_degrees.sum())
             self.in_degree_count += int(len(in_degrees))
             self.in_degree2_count += int(np.count_nonzero(in_degrees == 2))
             self.in_branch_count += int(np.count_nonzero(in_degrees >= 3))
         else:
-            degrees = out_degrees
             self.degree_sum += float(degrees.sum())
             self.degree_count += int(len(degrees))
             self.degree2_count += int(np.count_nonzero(degrees == 2))
@@ -341,10 +365,11 @@ class PercolationAnalysis(BaseAnalysis):
             self.loop_density_sum += (edge_count - self.n_nodes + component_count) / self.n_nodes
             self.loop_density_count += 1
 
-        self.total_seeds += self.n_nodes
+        self.total_seeds += len(self.seed_ids)
         representative_coords = self.traj.coords[self.representative_atom_ids]
         box = self.traj.box_size
-        for seed in range(self.n_nodes):
+        for seed in self.seed_ids:
+            seed = int(seed)
             visited = np.zeros(self.n_nodes, dtype=bool)
             visited[seed] = True
             frontier = np.array([seed], dtype=np.int32)
@@ -360,6 +385,7 @@ class PercolationAnalysis(BaseAnalysis):
                 if next_nodes.size == 0:
                     break
                 self.depth_counts[depth] += next_nodes.size
+                self.reach_counts[depth] += 1
                 deltas = minimum_image(representative_coords[next_nodes] - seed_position, box)
                 self.shell_r2_sum[depth] += float(np.sum(deltas * deltas))
                 self.shell_r2_count[depth] += next_nodes.size
@@ -372,49 +398,63 @@ class PercolationAnalysis(BaseAnalysis):
             return
 
         shell_counts = self.depth_counts / self.total_seeds
-        a_l = 1.0 + np.cumsum(shell_counts)
-        r_l = np.full(self.max_depth, np.nan, dtype=np.float64)
+        a_n = 1.0 + np.cumsum(shell_counts)
+        r_n = np.full(self.max_depth, np.nan, dtype=np.float64)
         valid_r = self.shell_r2_count > 0
-        r_l[valid_r] = np.sqrt(self.shell_r2_sum[valid_r] / self.shell_r2_count[valid_r])
+        r_n[valid_r] = np.sqrt(self.shell_r2_sum[valid_r] / self.shell_r2_count[valid_r])
 
-        console.info("Percolation shell observables:")
+        console.info("S(n): average number of nodes first reached at exactly n steps.")
+        console.info("A(n): average number reachable within n steps, including the seed.")
+        console.info("R(n): RMS distance to nodes first reached at n steps.")
         for depth, shell_count in enumerate(shell_counts, start=1):
-            summary = f"S(l)={shell_count:.6f}, A(l)={a_l[depth - 1]:.6f}"
-            r_value = r_l[depth - 1]
+            summary = f"S(n)={shell_count:.6f}, A(n)={a_n[depth - 1]:.6f}"
+            r_value = r_n[depth - 1]
             if np.isfinite(r_value):
-                summary += f", R(l)={r_value:.6f}"
+                summary += f", R(n)={r_value:.6f}"
             else:
-                summary += ", R(l)=nan"
+                summary += ", R(n)=nan"
             console.key_value(f"Depth {depth}", summary, indent=2)
 
-        filename = build_output_filename("percolation", [self.mode_label])
         rows = [(0, 0.0, 1.0, 0.0)]
         rows.extend(
-            (depth, shell_count, a_l[depth - 1], r_l[depth - 1])
+            (depth, shell_count, a_n[depth - 1], r_n[depth - 1])
             for depth, shell_count in enumerate(shell_counts, start=1)
         )
-        write_table(
-            filename,
-            headers=["Depth", "ShellPopulation", "A_l", "R_l"],
+        filename = write_table(
+            f"perc_{self.mode_label}_{self.output_selection}.csv",
+            headers=["n", "S(n)", "A(n)", "R(n)"],
             data=rows,
         )
+
+        reach_filename = write_table(
+            f"perc_reach_{self.mode_label}_{self.output_selection}.csv",
+            headers=["n", "count", "P_reach(n)"],
+            data=(
+                (depth, count, count / self.total_seeds)
+                for depth, count in enumerate(self.reach_counts, start=1)
+            ),
+        )
+        console.info("P_reach(n): fraction of seed samples that reach depth n.")
 
         depths = np.arange(1, self.max_depth + 1, dtype=float)
         fit_mask = depths >= self.fit_min_depth
         if self.fit_max_depth != -1:
             fit_mask &= depths <= self.fit_max_depth
-        d_l, _ = _fit_power_law(depths[fit_mask], a_l[fit_mask])
-        r_slope, _ = _fit_power_law(depths[fit_mask], r_l[fit_mask])
+        d_n, _ = _fit_power_law(depths[fit_mask], a_n[fit_mask])
+        r_slope, _ = _fit_power_law(depths[fit_mask], r_n[fit_mask])
         d_min = np.nan
         if np.isfinite(r_slope) and r_slope != 0:
             d_min = 1.0 / r_slope
-        d_f = d_l * d_min if np.isfinite(d_l) and np.isfinite(d_min) else np.nan
+        d_f = d_n * d_min if np.isfinite(d_n) and np.isfinite(d_min) else np.nan
 
-        console.key_value("d_l", f"{d_l:.6f}" if np.isfinite(d_l) else "nan")
+        console.info("d_n: spreading exponent fitted from A(n) ~ n^d_n.")
+        console.key_value("d_n", f"{d_n:.6f}" if np.isfinite(d_n) else "nan")
+        console.info("d_min: shortest-path exponent from R(n) ~ n^(1/d_min).")
         console.key_value("d_min", f"{d_min:.6f}" if np.isfinite(d_min) else "nan")
+        console.info("d_f: estimated fractal dimension d_n * d_min.")
         console.key_value("d_f", f"{d_f:.6f}" if np.isfinite(d_f) else "nan")
 
-        if self.use_alternating:
+        if self.direction != 0:
             mean_out_degree = self.out_degree_sum / self.out_degree_count if self.out_degree_count else np.nan
             mean_in_degree = self.in_degree_sum / self.in_degree_count if self.in_degree_count else np.nan
             f_out_degree2 = self.out_degree2_count / self.out_degree_count if self.out_degree_count else np.nan
@@ -422,6 +462,8 @@ class PercolationAnalysis(BaseAnalysis):
             f_out_branch = self.out_branch_count / self.out_degree_count if self.out_degree_count else np.nan
             f_in_branch = self.in_branch_count / self.in_degree_count if self.in_degree_count else np.nan
 
+            console.info("Mean in/out-degree: average incoming/outgoing edges over all included nodes.")
+            console.info("Degree-2 and branch fractions count nodes with degree 2 and degree >= 3.")
             console.key_value("mean out-degree", f"{mean_out_degree:.6f}" if np.isfinite(mean_out_degree) else "nan")
             console.key_value("mean in-degree", f"{mean_in_degree:.6f}" if np.isfinite(mean_in_degree) else "nan")
             console.key_value("f_out_degree2", f"{f_out_degree2:.6f}" if np.isfinite(f_out_degree2) else "nan")
@@ -434,9 +476,13 @@ class PercolationAnalysis(BaseAnalysis):
             f_branch = self.branch_count / self.degree_count if self.degree_count else np.nan
             loop_density = self.loop_density_sum / self.loop_density_count if self.loop_density_count else np.nan
 
+            console.info("Mean degree: average number of edges over all included nodes.")
+            console.info("f_degree2 and f_branch: fractions with degree 2 and degree >= 3.")
             console.key_value("mean degree", f"{mean_degree:.6f}" if np.isfinite(mean_degree) else "nan")
             console.key_value("f_degree2", f"{f_degree2:.6f}" if np.isfinite(f_degree2) else "nan")
             console.key_value("f_branch", f"{f_branch:.6f}" if np.isfinite(f_branch) else "nan")
+            console.info("Loop density is the undirected cycle rank per node.")
             console.key_value("loop density", f"{loop_density:.6f}" if np.isfinite(loop_density) else "nan")
 
-        console.success(f"Saved percolation results to {filename}")
+        console.success(f"Saved percolation results to {filename.name}")
+        console.success(f"Saved pathway reach to {reach_filename.name}")

@@ -1,179 +1,172 @@
 from __future__ import annotations
 
-import hashlib
 import numbers
 import re
-from collections.abc import Iterable
+from collections import Counter
 from pathlib import Path
 
 from io_support.console import console
 
 
-_SAFE_TOKEN_RE = re.compile(r"[^A-Za-z0-9+.-]+")
-_DEFAULT_DATA_COLUMN_WIDTH = 16
+_ATOM_LABEL = re.compile(r"([A-Za-z]+)(\d+)")
 _OUTPUT_DIR = Path(".")
 _FORCE_OVERWRITE = False
+_CLAIMED = set()
+_INPUTS = set()
 
 
-def build_output_filename(analysis_name: str, explicit_parts: list[str] | None = None, max_length: int = 60) -> str:
-    """Build an output filename from an analysis name and optional selection parts."""
-    if not explicit_parts:
-        return f"{analysis_name}.dat"
-
-    explicit_stem = "_".join([analysis_name, *explicit_parts])
-    if len(explicit_stem) <= max_length:
-        return f"{explicit_stem}.dat"
-
-    short_id = hashlib.sha1(explicit_stem.encode("utf-8")).hexdigest()[:8]
-    return f"{analysis_name}_{short_id}.dat"
-
-
-def configure_output(output_dir: str | Path = ".", force_overwrite: bool = False) -> tuple[Path, bool]:
-    """Set the shared output directory and overwrite policy, returning the previous policy."""
-    global _OUTPUT_DIR, _FORCE_OVERWRITE
-    previous = (_OUTPUT_DIR, _FORCE_OVERWRITE)
+def configure_output(output_dir=".", force_overwrite=False):
+    global _OUTPUT_DIR, _FORCE_OVERWRITE, _CLAIMED, _INPUTS
+    previous = (_OUTPUT_DIR, _FORCE_OVERWRITE, _CLAIMED, _INPUTS)
     _OUTPUT_DIR = Path(output_dir)
-    _FORCE_OVERWRITE = bool(force_overwrite)
+    _FORCE_OVERWRITE = force_overwrite
+    _CLAIMED, _INPUTS = set(), set()
     return previous
 
 
-def restore_output(previous: tuple[Path, bool]) -> None:
-    """Restore a previously captured shared output policy."""
-    global _OUTPUT_DIR, _FORCE_OVERWRITE
-    _OUTPUT_DIR, _FORCE_OVERWRITE = previous
+def restore_output(previous):
+    global _OUTPUT_DIR, _FORCE_OVERWRITE, _CLAIMED, _INPUTS
+    _OUTPUT_DIR, _FORCE_OVERWRITE, _CLAIMED, _INPUTS = previous
 
 
-def format_selection(labels: Iterable[str], compound_rep: str) -> str:
-    """Format one label/compound selection for filenames."""
-    label_part = "+".join(_sanitize_token(label) for label in labels)
-    return f"{label_part}-{_sanitize_token(compound_rep)}"
+def protect_inputs(*paths):
+    for path in paths:
+        if path is not None:
+            path = Path(path).resolve()
+            if path in _CLAIMED:
+                raise ValueError(f"Input conflicts with a run output: {path}")
+            _INPUTS.add(path)
 
 
-def format_selection_group(selections: Iterable[tuple[Iterable[str], str]]) -> str:
-    """Format a group of selections for filenames."""
-    return "+".join(format_selection(labels, compound_rep) for labels, compound_rep in selections)
+def compound_tokens(compounds):
+    compounds = tuple(compounds)
+    counts = Counter(compound.formula for compound in compounds)
+    return {
+        compound.key: (f"{compound.formula}.c{index}" if counts[compound.formula] > 1 else compound.formula)
+        for index, compound in enumerate(compounds, 1)
+    }
 
 
-def write_histogram_1d(
-    filename: str,
-    hist,
-    headers: list[str] | None = None,
-    fields: list[str] | None = None,
-    comment_lines: list[str] | None = None,
-) -> None:
-    """Write a one-dimensional histogram through the shared table writer."""
-    if len(hist.bin_edges) != 1:
-        raise ValueError("write_histogram_1d only supports one-dimensional histograms.")
-
-    bin_centers = 0.5 * (hist.bin_edges[0][1:] + hist.bin_edges[0][:-1])
-    if fields is None:
-        fields = list(hist.data.keys())
-
-    columns = [bin_centers] + [hist.data[field].flatten() for field in fields]
-    if headers is None:
-        headers = ["bin_0", *fields]
-    elif len(headers) != len(columns):
-        raise ValueError(f"headers must have {len(columns)} entries, got {len(headers)}.")
-
-    rows = list(zip(*columns))
-    write_table(filename, headers=headers, data=rows, comment_lines=comment_lines)
+def atom_token(labels, role):
+    parts = []
+    i = 0
+    while i < len(labels):
+        label = labels[i]
+        match = _ATOM_LABEL.fullmatch(label)
+        j = i + 1
+        if match:
+            element, start = match.groups()
+            while j < len(labels) and labels[j] == f"{element}{int(start) + j - i}":
+                j += 1
+        parts.append(f"{label}-{int(start) + j - i - 1}" if j > i + 1 else label)
+        i = j
+    return "".join(parts) + role
 
 
-def write_table(
-    filename: str,
-    headers: list[str],
-    data: Iterable[Iterable[object]],
-    comment_lines: list[str] | None = None,
-) -> None:
-    """Write a plain-text numeric table using the shared Dyana format."""
-    rows = [list(row) for row in data]
-    ncols = len(headers)
-    for row in rows:
-        if len(row) != ncols:
-            raise ValueError(f"All rows must have {ncols} values, got {len(row)}.")
-
-    formatted_rows = [[_format_default(value) for value in row] for row in rows]
-    widths = [_DEFAULT_DATA_COLUMN_WIDTH for _ in headers]
-    for idx, header in enumerate(headers):
-        widths[idx] = max(widths[idx], len(header))
-    for row in formatted_rows:
-        for idx, value in enumerate(row):
-            widths[idx] = max(widths[idx], len(value))
-
-    output_path = resolve_output_path(filename, rotate=True)
-
-    with open(output_path, "w", encoding="utf-8") as f:
-        for line in comment_lines or []:
-            f.write(f"# {line}\n")
-
-        f.write("# " + _render_table_line(headers, widths) + "\n")
-        for row in formatted_rows:
-            f.write(_render_table_line(row, widths) + "\n")
+def selection_name(*roles):
+    """Format (role, [(compound, labels), ...]) entries in filename order."""
+    compounds, atoms = [], []
+    for role, entries in roles:
+        entries = list(entries)
+        compounds.append("+".join(compound for compound, _ in entries))
+        atoms.append("+".join(
+            atom_token(labels, f"{role}{index}" if len(entries) > 1 else role)
+            for index, (_, labels) in enumerate(entries, 1)
+        ))
+    return "_".join(compounds) + "_[" + "_".join(atoms) + "]"
 
 
-def _format_default(value: object) -> str:
-    if isinstance(value, numbers.Integral):
-        return str(int(value))
-    if isinstance(value, numbers.Real):
-        return f"{float(value):.6f}"
-    return str(value)
-
-
-def _sanitize_token(value: str) -> str:
-    cleaned = _SAFE_TOKEN_RE.sub("", value.replace(" ", ""))
-    if not cleaned:
-        raise ValueError(f"Could not build a filename token from {value!r}.")
-    return cleaned
-
-
-def resolve_output_path(filename: str | Path, rotate: bool = False) -> Path:
-    """Resolve a path inside the managed output directory and optionally rotate existing files."""
+def resolve_output_path(filename, *, prefix="", tail="", companions=(), reserved=(), explicit=False,
+                        rotate=True):
+    """Claim a generated path and optional sibling names, then rotate existing outputs."""
     path = Path(filename)
-    if not path.is_absolute():
+    if not explicit and not path.is_absolute():
         path = _OUTPUT_DIR / path
+    stem, suffix = path.stem, path.suffix
+    patterns = (prefix + "{}" + tail + suffix, *companions, *reserved)
+    budget = 251 - max(len(pattern) - 2 for pattern in patterns)  # Leave room for #99#.
+    n = 1
+    while True:
+        number = "" if n == 1 else f"_{n}"
+        shortened = not explicit and len(stem) + len(number) > budget
+        candidate = stem
+        if shortened:
+            # Cut at a selection boundary and reserve room for closing a bracket.
+            excerpt = stem[:budget - len(number) - len("_short]")]
+            cut = max(excerpt.rfind(char) for char in "_+[")
+            candidate = (excerpt[:cut] if cut > 0 else excerpt).rstrip("_+")
+            if candidate.count("[") > candidate.count("]"):
+                candidate += "]"
+            candidate += "_short"
+        paths = [path.with_name(pattern.format(candidate + number)) for pattern in patterns]
+        keys = {p.resolve() for p in paths}
+        if keys & _INPUTS:
+            raise ValueError(f"Output conflicts with an active input: {next(iter(keys & _INPUTS))}")
+        if not keys & _CLAIMED:
+            break
+        if explicit:
+            raise ValueError(f"Output path already used in this run: {path}")
+        n += 1
 
     path.parent.mkdir(parents=True, exist_ok=True)
+    for target in paths[:1 + len(companions)]:
+        if target.is_dir():
+            raise IsADirectoryError(target)
+        if rotate and target.exists() and not _FORCE_OVERWRITE:
+            _rotate_existing_output(target)
+    _CLAIMED.update(keys)
+    if shortened or n > 1:
+        console.info(f"Output name: {prefix}{stem}{tail}{suffix} -> {paths[0].name}")
+    return paths[0]
 
-    if rotate and path.exists() and not _FORCE_OVERWRITE:
-        rotated_path, shifted_count = _rotate_existing_output(path)
-        if shifted_count > 1:
-            console.warn(
-                f"Output file {path.name} already existed; moved the previous file to "
-                f"{rotated_path.name} and shifted {shifted_count - 1} older backup(s)."
-            )
-        else:
-            console.warn(f"Output file {path.name} already existed; moved the previous file to {rotated_path.name}.")
 
+def _rotate_existing_output(path):
+    index = 1
+    backups = []
+    while True:
+        name = f"#{index}#{path.name}"
+        if len(name) > 255:
+            raise ValueError(f"Backup name too long for {path}; use a fresh output directory.")
+        backup = path.with_name(name)
+        if backup.resolve() in _INPUTS or backup.resolve() in _CLAIMED or backup.is_dir():
+            raise ValueError(f"Backup path conflicts with another file: {backup}")
+        backups.append(backup)
+        if not backup.exists():
+            break
+        index += 1
+    for src, dst in reversed(list(zip([path, *backups], backups))):
+        src.replace(dst)
+    console.warn(f"Moved previous {path.name} to {backups[0].name}.")
+
+
+def write_histogram_1d(filename, hist, headers=None, fields=None):
+    if len(hist.bin_edges) != 1:
+        raise ValueError("write_histogram_1d only supports one-dimensional histograms.")
+    edges = hist.bin_edges[0]
+    fields = list(hist.data) if fields is None else fields
+    columns = [(edges[1:] + edges[:-1]) / 2, *(hist.data[field].ravel() for field in fields)]
+    return write_table(filename, headers or ["bin_0", *fields], zip(*columns))
+
+
+def write_table(filename, headers, data, *, prepared=False):
+    """Stream a comment-header, semicolon-separated table."""
+    path = Path(filename) if prepared else resolve_output_path(filename)
+    with path.open("w", encoding="utf-8", newline="") as stream:
+        stream.write("# " + ";  ".join(map(_format_field, headers)) + "\n")
+        for row in data:
+            fields = list(map(_format_field, row))
+            if len(fields) != len(headers):
+                raise ValueError(f"All rows must have {len(headers)} values, got {len(fields)}.")
+            stream.write(" " + ";  ".join(fields) + "\n")
     return path
 
 
-def _prepare_output_path(filename: str | Path) -> Path:
-    return resolve_output_path(filename, rotate=True)
-
-
-def _rotate_existing_output(path: Path) -> tuple[Path, int]:
-    max_index = 0
-    while _backup_path(path, max_index + 1).exists():
-        max_index += 1
-
-    for index in range(max_index, 0, -1):
-        _backup_path(path, index).replace(_backup_path(path, index + 1))
-
-    rotated_path = _backup_path(path, 1)
-    path.replace(rotated_path)
-    return rotated_path, max_index + 1
-
-
-def _backup_path(path: Path, index: int) -> Path:
-    return path.with_name(f"#{index}#{path.name}")
-
-
-def _render_table_line(values: Iterable[str], widths: list[int]) -> str:
-    values = list(values)
-    if not values:
-        return ""
-    if len(values) == 1:
-        return values[0]
-    rendered = [values[0].ljust(widths[0])]
-    rendered.extend(value.rjust(width) for value, width in zip(values[1:], widths[1:]))
-    return " ".join(rendered)
+def _format_field(value):
+    if isinstance(value, numbers.Integral):
+        return str(int(value))
+    if isinstance(value, numbers.Real):
+        return f"{float(value):#.10g}"
+    value = str(value)
+    if any(char in value for char in ';"\r\n') or value != value.strip():
+        return '"' + value.replace('"', '""') + '"'
+    return value

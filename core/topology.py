@@ -1,11 +1,17 @@
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 
 import numpy as np
 
 from .geometry import distance_squared, periodic_center
-from utils import label_matches
+
+
+def label_matches(pattern: str, label: str) -> bool:
+    if re.match(r"^[A-Za-z]+\d+$", pattern):
+        return pattern == label
+    return label.startswith(pattern)
 
 
 @dataclass(frozen=True)
@@ -134,30 +140,19 @@ class TopologyFrame:
 
     def resolve_selection(self, type_or_key, labels) -> ResolvedSelection:
         compound_type = self._resolve_compound_type(type_or_key)
-        local_indices = self._resolve_local_indices(compound_type, labels)
-        return ResolvedSelection(
-            compound_type_key=compound_type.key,
-            local_indices=local_indices,
-        )
-
-    def _resolve_local_indices(self, type_or_key, labels) -> tuple[int, ...]:
-        compound_type = self._resolve_compound_type(type_or_key)
         patterns = (labels,) if isinstance(labels, str) else tuple(labels)
-        return tuple(
+        local_indices = tuple(
             compound_type.label_to_local_index[label]
             for label in compound_type.canonical_labels
             if any(label_matches(pattern, label) for pattern in patterns)
         )
+        return ResolvedSelection(compound_type.key, local_indices)
 
     def get_atom_ids_for_local_indices(self, type_or_key, local_indices) -> np.ndarray:
         molecule_atom_ids = self.get_molecule_atom_ids(type_or_key)
         if len(molecule_atom_ids) == 0 or len(local_indices) == 0:
             return np.empty(0, dtype=np.int32)
         return molecule_atom_ids[:, list(local_indices)].reshape(-1)
-
-    def get_molecule_coords(self, type_or_key, coords: np.ndarray) -> np.ndarray:
-        molecule_atom_ids = self.get_molecule_atom_ids(type_or_key)
-        return coords[molecule_atom_ids]
 
     def get_atom_location(self, atom_index: int) -> tuple[int, int, int]:
         return (

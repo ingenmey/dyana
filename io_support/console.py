@@ -29,11 +29,9 @@ class Console:
         stream=None,
         log_path: str | Path | None = "dyana.log",
         use_color: bool | None = None,
-        append_log: bool = False,
     ):
         self.stream = stream or sys.stdout
         self.log_path = Path(log_path) if log_path is not None else None
-        self.append_log = bool(append_log)
         self.use_color = _supports_color(self.stream) if use_color is None else bool(use_color)
         self._log_file = None
 
@@ -43,7 +41,6 @@ class Console:
         stream=None,
         log_path: str | Path | None | object = _UNSET,
         use_color: bool | None = None,
-        append_log: bool | None = None,
     ) -> None:
         """Reconfigure stream, log path, and color behavior."""
         if stream is not None:
@@ -52,9 +49,6 @@ class Console:
         if log_path is not _UNSET:
             self.close()
             self.log_path = Path(log_path) if log_path is not None else None
-
-        if append_log is not None:
-            self.append_log = bool(append_log)
 
         if use_color is None:
             self.use_color = _supports_color(self.stream)
@@ -67,18 +61,14 @@ class Console:
             self._log_file.close()
             self._log_file = None
 
-    def capture_state(self) -> tuple[object, Path | None, bool, bool]:
+    def capture_state(self) -> tuple[object, Path | None, bool]:
         """Capture the current console configuration for later restoration."""
-        return (self.stream, self.log_path, self.use_color, self.append_log)
+        return (self.stream, self.log_path, self.use_color)
 
-    def restore_state(self, state: tuple[object, Path | None, bool, bool]) -> None:
+    def restore_state(self, state: tuple[object, Path | None, bool]) -> None:
         """Restore a previously captured console configuration."""
-        stream, log_path, use_color, append_log = state
         self.close()
-        self.stream = stream
-        self.log_path = log_path
-        self.use_color = use_color
-        self.append_log = append_log
+        self.stream, self.log_path, self.use_color = state
 
     def plain(self, message: str = "", style=None) -> None:
         self.emit(message, style=style)
@@ -172,10 +162,9 @@ class Console:
 
         if self._log_file is None:
             self.log_path.parent.mkdir(parents=True, exist_ok=True)
-            mode = "a" if self.append_log else "w"
-            self._log_file = open(self.log_path, mode, buffering=1, encoding="utf-8")
+            self._log_file = open(self.log_path, "w", buffering=1, encoding="utf-8")
 
-        self._log_file.write(_strip_ansi(text))
+        self._log_file.write(strip_ansi(text))
         self._log_file.flush()
 
     def log_reply(self, reply: str) -> None:
@@ -197,13 +186,9 @@ def _apply_style(text: str, style: str | tuple[str, ...] | None, *, enabled: boo
     return f"{prefix}{text}{_RESET}"
 
 
-def _strip_ansi(text: str) -> str:
-    return _ANSI_RE.sub("", text)
-
-
 def strip_ansi(text: str) -> str:
     """Remove ANSI escape sequences from console text."""
-    return _strip_ansi(text)
+    return _ANSI_RE.sub("", text)
 
 
 def _supports_color(stream) -> bool:

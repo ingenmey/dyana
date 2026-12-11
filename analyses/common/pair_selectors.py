@@ -6,7 +6,7 @@ import numpy as np
 from scipy.spatial import cKDTree
 
 from core.geometry import minimum_image
-from framework.analysis_params import AtomLabelsParam, BoolParam, CompoundParam, FloatParam, ForEach, Group, IntParam, When
+from io_support.output_writer import compound_tokens, selection_name
 
 
 @dataclass(frozen=True)
@@ -76,96 +76,54 @@ class PairSelectorSpec:
         return int(self.max_rank - self.min_rank + 1)
 
 
-def pair_selector_schema(
-    name: str,
-    label: str,
-    ref_compound_field: str,
+def prompt_pair_selector(
+    owner,
+    ref_type,
+    label,
     *,
-    default_use_distance: bool = False,
-    default_distance_max: float = 3.5,
-    default_use_rank: bool = False,
-    default_min_rank: int = 1,
-    default_max_rank: int = 1,
-) -> Group:
-    """Prompt schema for one reusable ref/obs pair selector."""
+    default_use_distance=False,
+    default_distance_max=3.5,
+    default_use_rank=False,
+    default_min_rank=1,
+    default_max_rank=1,
+    provider=None,
+):
+    """Prompt for one reference-to-observed pair selector."""
+    provider = owner.get_input_provider(provider)
+    ref_labels = owner.atom_selection(
+        role="reference",
+        compound=ref_type,
+        prompt_text=f"Which reference atom(s) define {label}? (comma-separated) ",
+        provider=provider,
+    )
+    observed = owner.compound_selection(role="observed", multi=True, provider=provider)
+    observed_groups = [
+        ObservedAtomGroupSpec(
+            compound_index=index,
+            labels=owner.atom_selection(role="observed", compound=compound_type, provider=provider),
+        )
+        for index, compound_type in observed
+    ]
 
-    return Group(
-        name=name,
-        config_class=_build_pair_selector_spec,
-        steps=[
-            AtomLabelsParam(
-                name="ref_labels",
-                role="reference",
-                compound=ref_compound_field,
-                prompt=f"Which reference atom(s) define {label}? (comma-separated) ",
-            ),
-            CompoundParam(
-                name="observed_compound_indices",
-                role="observed",
-                multi=True,
-            ),
-            ForEach(
-                source="observed_compound_indices",
-                item_name="observed_compound_index",
-                collect_as="observed_groups",
-                collect_mode="list",
-                config_class=ObservedAtomGroupSpec,
-                include_item_as="compound_index",
-                steps=[
-                    AtomLabelsParam(
-                        name="labels",
-                        role="observed",
-                        compound="observed_compound_index",
-                    ),
-                ],
-            ),
-            BoolParam(
-                name="use_distance_condition",
-                prompt="Use a distance condition?",
-                default=default_use_distance,
-            ),
-            When(
-                source="use_distance_condition",
-                value=True,
-                steps=[
-                    FloatParam(
-                        name="min_distance",
-                        prompt="Enter the minimum distance (Angstrom): ",
-                        default=0.0,
-                        minval=0.0,
-                    ),
-                    FloatParam(
-                        name="max_distance",
-                        prompt="Enter the maximum distance (Angstrom): ",
-                        default=default_distance_max,
-                        minval=0.0,
-                    ),
-                ],
-            ),
-            BoolParam(
-                name="use_rank_condition",
-                prompt="Use a nearest-neighbour condition?",
-                default=default_use_rank,
-            ),
-            When(
-                source="use_rank_condition",
-                value=True,
-                steps=[
-                    IntParam(
-                        name="min_rank",
-                        prompt="Use next neighbours from the n-th on: ",
-                        default=default_min_rank,
-                        minval=1,
-                    ),
-                    IntParam(
-                        name="max_rank",
-                        prompt="Use next neighbours up to the n-th: ",
-                        default=default_max_rank,
-                        minval=1,
-                    ),
-                ],
-            ),
-        ],
+    min_distance = max_distance = None
+    if provider.ask_bool("Use a distance condition?", default_use_distance):
+        min_distance = provider.ask_float("Enter the minimum distance (Angstrom): ", 0.0, minval=0.0)
+        max_distance = provider.ask_float(
+            "Enter the maximum distance (Angstrom): ", default_distance_max, minval=0.0
+        )
+
+    min_rank = max_rank = None
+    if provider.ask_bool("Use a nearest-neighbor condition?", default_use_rank):
+        min_rank = provider.ask_int("Use neighbors from rank: ", default_min_rank, minval=1)
+        max_rank = provider.ask_int("Use neighbors through rank: ", default_max_rank, minval=1)
+
+    return PairSelectorSpec(
+        ref_labels=ref_labels,
+        observed_groups=observed_groups,
+        min_distance=min_distance,
+        max_distance=max_distance,
+        min_rank=min_rank,
+        max_rank=max_rank,
     )
 
 
@@ -193,10 +151,6 @@ class PairSelector:
                 raise ValueError("Observed selector matched no atoms in the initial frame.")
             self.obs_selections.append(selection)
 
-        self.observed_selection_entries = [
-            (group.labels, compound_type.formula)
-            for group, compound_type in zip(spec.observed_groups, self.obs_types)
-        ]
         self.ref_indices = np.empty(0, dtype=np.int32)
         self.obs_indices = np.empty(0, dtype=np.int32)
         self._has_self_overlap = False
@@ -206,6 +160,13 @@ class PairSelector:
         self.rebuild_runtime_state()
         if self.obs_indices.size == 0:
             raise ValueError("Observed selector matched no atoms in the initial frame.")
+
+    def output_selection(self, compounds):
+        tokens = compound_tokens(compounds)
+        return selection_name(
+            ("r", [(tokens[self.ref_key], self.spec.ref_labels)]),
+            ("o", [(tokens[key], group.labels) for key, group in zip(self.obs_keys, self.spec.observed_groups)]),
+        )
 
     def rebuild_runtime_state(self):
         topology_frame = self.traj.topology_frame
@@ -237,10 +198,6 @@ class PairSelector:
 
         self.ref_type = topology_frame.get_compound_type_by_key(self.ref_key)
         self.obs_types = [topology_frame.get_compound_type_by_key(key) for key in self.obs_keys]
-        self.observed_selection_entries = [
-            (group.labels, compound_type.formula)
-            for group, compound_type in zip(self.spec.observed_groups, self.obs_types)
-        ]
         try:
             self.rebuild_runtime_state()
         except KeyError:
@@ -354,16 +311,3 @@ class PairSelector:
                     deltas_by_ref[ref_position] = deltas
 
         return obs_ids_by_ref, deltas_by_ref, distances_by_ref
-
-
-def _build_pair_selector_spec(**kwargs):
-    kwargs.pop("observed_compound_indices", None)
-    use_distance = kwargs.pop("use_distance_condition", False)
-    use_rank = kwargs.pop("use_rank_condition", False)
-    if not use_distance:
-        kwargs.pop("min_distance", None)
-        kwargs.pop("max_distance", None)
-    if not use_rank:
-        kwargs.pop("min_rank", None)
-        kwargs.pop("max_rank", None)
-    return PairSelectorSpec(**kwargs)

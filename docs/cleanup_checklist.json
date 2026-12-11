@@ -1,0 +1,1718 @@
+{
+  "schema_version": 1,
+  "id": "dyana-production-cleanup",
+  "status": "active",
+  "authority": {
+    "authoritative_document": "docs/cleanup_checklist.json",
+    "other_documentation_status": "untrusted_pending_review",
+    "rule": "No other documentation file is authoritative until it is revised, reinstated, or removed through this checklist."
+  },
+  "constraints": {
+    "delete_analyses_legacy": false,
+    "retain_legacy_sources": ["analyses/legacy/adf3b_analysis.py", "analyses/legacy/surface_voronoi.py"],
+    "preserve_legacy_compatibility": false,
+    "compatibility_bridges": false,
+    "prefer_kiss": true,
+    "prefer_functionality_over_outdated_tests": true,
+    "avoid_single_use_abstractions": true,
+    "avoid_unlikely_edge_case_complexity": true
+  },
+  "allowed_statuses": [
+    "todo",
+    "in_progress",
+    "blocked",
+    "done",
+    "rejected",
+    "deferred"
+  ],
+  "analysis_passes": [
+    {
+      "analysis": "dens",
+      "status": "done",
+      "schema_removed": true,
+      "scientific_code_changed": false,
+      "tests_before": 6,
+      "tests_after": 2,
+      "retained_test_scope": [
+        "config_validation",
+        "numerical_reference_output"
+      ],
+      "removed_test_scope": [
+        "per_analysis_prompt_plumbing",
+        "histogram_internal_setup",
+        "duplicate_programmatic_run",
+        "duplicate_scripted_input_end_to_end"
+      ],
+      "removed_fixtures": [
+        "tests/fixtures/density/input.log"
+      ],
+      "documentation": "No density-specific document existed; general documentation remains untrusted pending the documentation cleanup.",
+      "verification": [
+        "python -m unittest tests.test_density_config tests.test_density_end_to_end: 2 passed",
+        "python -m unittest discover -s tests: 227 passed"
+      ]
+    },
+    {
+      "analysis": "lsi",
+      "status": "done",
+      "schema_removed": true,
+      "scientific_code_changed": false,
+      "tests_before": 5,
+      "tests_after": 2,
+      "retained_test_scope": [
+        "config_validation",
+        "numerical_lsi_calculation"
+      ],
+      "removed_test_scope": [
+        "per_analysis_prompt_plumbing",
+        "runtime_selection_internals",
+        "shared_writer_and_exact_output_headers"
+      ],
+      "removed_fixtures": [],
+      "documentation": "No LSI-specific document or fixture existed; general documentation remains untrusted pending the documentation cleanup.",
+      "verification": [
+        "python -m unittest tests.test_lsi_config: 2 passed",
+        "python -m unittest discover -s tests: 227 passed"
+      ]
+    },
+    {
+      "analysis": "top",
+      "status": "done",
+      "schema_removed": true,
+      "scientific_code_changed": false,
+      "tests_before": 4,
+      "tests_after": 2,
+      "retained_test_scope": [
+        "config_validation",
+        "numerical_q_and_s_calculation"
+      ],
+      "removed_test_scope": [
+        "per_analysis_prompt_plumbing",
+        "runtime_selector_internals",
+        "shared_writer_and_exact_output_headers"
+      ],
+      "removed_fixtures": [
+        "tests/fixtures/order/input.log",
+        "tests/fixtures/order/dyana.log",
+        "tests/fixtures/order/top_q_O-H2O_O-H2O+O-HO.dat",
+        "tests/fixtures/order/top_s_O-H2O_O-H2O+O-HO.dat"
+      ],
+      "documentation": "No TOP-specific document existed; general documentation remains untrusted pending the documentation cleanup.",
+      "notes": [
+        "Added direct prompt_pair_selector() for TOP, Q6, and DACF.",
+        "Removed pair_selector_schema() during the DACF pass."
+      ],
+      "verification": [
+        "python -m unittest tests.test_top_config: 2 passed",
+        "python -m py_compile analyses/top_analysis.py analyses/common/pair_selectors.py tests/test_top_config.py",
+        "python -m unittest discover -s tests: 227 passed"
+      ]
+    },
+    {
+      "analysis": "q6",
+      "status": "done",
+      "schema_removed": true,
+      "scientific_code_changed": false,
+      "tests_before": 6,
+      "tests_after": 3,
+      "retained_test_scope": [
+        "config_validation",
+        "numerical_q6_qbar6_and_global_q6_calculation",
+        "sparse_cutoff_shell_policy"
+      ],
+      "removed_test_scope": [
+        "per_analysis_prompt_plumbing",
+        "runtime_selector_internals",
+        "shared_writer_and_exact_output_headers"
+      ],
+      "removed_fixtures": [
+        "tests/fixtures/q6/input.log",
+        "tests/fixtures/q6/dyana.log",
+        "tests/fixtures/q6/q6_local_O-H2O.dat",
+        "tests/fixtures/q6/qbar6_local_O-H2O.dat",
+        "tests/fixtures/q6/q6_global_O-H2O.dat"
+      ],
+      "documentation": "No Q6-specific document existed; general documentation remains untrusted pending the documentation cleanup.",
+      "notes": [
+        "Reused prompt_pair_selector() introduced during the TOP pass.",
+        "Removed pair_selector_schema() during the DACF pass."
+      ],
+      "verification": [
+        "python -m unittest tests.test_q6_config: 3 passed",
+        "python -m py_compile analyses/q6_analysis.py tests/test_q6_config.py",
+        "python -m unittest discover -s tests: 227 passed"
+      ]
+    },
+    {
+      "analysis": "dacf",
+      "status": "done",
+      "schema_removed": true,
+      "scientific_code_changed": false,
+      "tests_before": 8,
+      "tests_after": 4,
+      "retained_test_scope": [
+        "config_validation",
+        "missing_compound_policy",
+        "numerical_intermittent_correlation",
+        "numerical_continuous_correlation"
+      ],
+      "removed_test_scope": [
+        "per_analysis_prompt_plumbing",
+        "runtime_selector_internals",
+        "selector_behavior_duplicated_by_shared_selector_tests"
+      ],
+      "removed_fixtures": [],
+      "documentation": "No DACF-specific document existed; the README summary remains current and general documentation remains untrusted pending the documentation cleanup.",
+      "notes": [
+        "Removed pair_selector_schema() and its schema-only test scaffolding after migrating its final consumer.",
+        "Retained the runtime PairSelector and its focused numerical tests."
+      ],
+      "verification": [
+        "python -m unittest tests.test_dacf_analysis tests.test_pair_selectors: 10 passed",
+        "python -m py_compile analyses/dacf_analysis.py analyses/common/pair_selectors.py tests/test_dacf_analysis.py tests/test_pair_selectors.py",
+        "python -m unittest discover -s tests: 222 passed"
+      ]
+    },
+    {
+      "analysis": "rdf",
+      "status": "done",
+      "schema_removed": true,
+      "scientific_code_changed": false,
+      "tests_before": 11,
+      "tests_after": 3,
+      "retained_test_scope": [
+        "config_and_distance_spec_validation",
+        "numerical_prepared_topology_reference",
+        "numerical_dynamic_topology_reference"
+      ],
+      "removed_test_scope": [
+        "per_analysis_prompt_plumbing",
+        "runtime_channel_and_histogram_internals",
+        "shared_frame_loop_plumbing",
+        "duplicate_run_and_output_smoke_tests",
+        "redundant_static_vs_dynamic_comparison"
+      ],
+      "removed_fixtures": [
+        "tests/fixtures/rdf/input.log",
+        "tests/fixtures/rdf/prepared_input.log",
+        "tests/fixtures/rdf/dyana.log",
+        "tests/fixtures/rdf/bu.dat",
+        "tests/fixtures/rdf_dt/input.log",
+        "tests/fixtures/rdf_dt/dyana.log",
+        "tests/fixtures/rdf_dt/bu.dat"
+      ],
+      "documentation": "No RDF-specific document existed; the README and fixture index summaries remain current and general documentation remains untrusted pending the documentation cleanup.",
+      "notes": [
+        "Added direct prompt_distance_spec() for shared RDF and CDF distance-channel prompting.",
+        "Removed distance_spec_schema() during the CDF pass."
+      ],
+      "verification": [
+        "python -m unittest tests.test_rdf_config tests.test_rdf_end_to_end: 3 passed",
+        "python -m py_compile analyses/rdf_analysis.py analyses/common/channel_specs.py tests/test_rdf_config.py tests/test_rdf_end_to_end.py",
+        "python -m unittest discover -s tests: 214 passed"
+      ]
+    },
+    {
+      "analysis": "adf",
+      "status": "done",
+      "schema_removed": true,
+      "scientific_code_changed": false,
+      "tests_before": 4,
+      "tests_after": 2,
+      "retained_test_scope": [
+        "config_and_angle_spec_validation",
+        "numerical_right_angle_histogram"
+      ],
+      "removed_test_scope": [
+        "per_analysis_prompt_plumbing",
+        "runtime_channel_internals",
+        "programmatic_run_and_exact_output_headers"
+      ],
+      "removed_fixtures": [
+        "tests/fixtures/adf/input.log",
+        "tests/fixtures/adf/bu.dat",
+        "tests/fixtures/adf/adf.dat",
+        "tests/fixtures/adf/setup.json"
+      ],
+      "documentation": "No ADF-specific document existed; the README summary remains current and general documentation remains untrusted pending the documentation cleanup.",
+      "notes": [
+        "Added direct prompt_angle_spec() for shared ADF and CDF angle-channel prompting.",
+        "Removed angle_spec_schema() during the CDF pass.",
+        "Vector cutoffs, grouped angle values, and inverse-sine weights remain covered by shared reference-channel tests."
+      ],
+      "verification": [
+        "python -m unittest tests.test_adf_config tests.test_reference_channels tests.test_cdf_config: 17 passed",
+        "python -m py_compile analyses/adf_analysis.py analyses/common/channel_specs.py tests/test_adf_config.py",
+        "python -m unittest discover -s tests: 212 passed"
+      ]
+    },
+    {
+      "analysis": "cdf",
+      "status": "done",
+      "schema_removed": true,
+      "scientific_code_changed": false,
+      "tests_before": 9,
+      "tests_after": 6,
+      "retained_test_scope": [
+        "config_validation",
+        "same_context_tuple_construction",
+        "second_context_identical_context_exclusion",
+        "same_family_distance_accumulation",
+        "two_family_distance_accumulation",
+        "mixed_distance_angle_accumulation_and_normalization"
+      ],
+      "removed_test_scope": [
+        "per_analysis_prompt_plumbing",
+        "duplicate_type_agnostic_tuple_examples",
+        "exact_output_files_headers_and_comments"
+      ],
+      "removed_fixtures": [
+        "tests/fixtures/test/cdf_joint_x_dist_H-H_O-O_y_dist_H-H_O-O.dat",
+        "tests/fixtures/test/cdf_x_x_dist_H-H_O-O.dat",
+        "tests/fixtures/test/cdf_y_y_dist_H-H_O-O.dat"
+      ],
+      "documentation": "Deleted the obsolete CDF implementation checklist after preserving its unfinished items in this cleanup ledger. The CDF design contract remains untrusted and is flagged for conversion into current reference documentation.",
+      "notes": [
+        "Removed distance_spec_schema(), angle_spec_schema(), axis_spec_schema(), and their schema-only helpers.",
+        "Removed the test-only DistanceAxisConfig and AngleAxisConfig aliases; canonical DistanceSpec and AngleSpec are used directly.",
+        "Retained grouped context tuple construction and shared distance/angle channel runtime code."
+      ],
+      "verification": [
+        "python -m unittest tests.test_cdf_config tests.test_cdf_analysis tests.test_reference_channels tests.test_rdf_config tests.test_adf_config: 22 passed",
+        "python -m py_compile analyses/cdf_analysis.py analyses/common/channel_specs.py tests/test_cdf_config.py tests/test_cdf_analysis.py",
+        "python -m unittest discover -s tests: 209 passed"
+      ]
+    },
+    {
+      "analysis": "pccf",
+      "status": "done",
+      "schema_removed": true,
+      "scientific_code_changed": true,
+      "tests_before": 11,
+      "tests_after": 9,
+      "retained_test_scope": [
+        "config_validation_and_event_output_default",
+        "short_unassigned_gap_bridging",
+        "unstable_excursion_rejection",
+        "long_unassigned_gap_break",
+        "proton_resolved_chain_linkage",
+        "acidic_and_alkaline_chain_direction",
+        "back_transfer_cycle_rejection",
+        "numerical_gap_specific_chain_distributions",
+        "optional_exact_site_transfer_output"
+      ],
+      "removed_test_scope": [
+        "per_analysis_prompt_plumbing",
+        "runtime_array_internals",
+        "duplicate_temporary_analysis_tests",
+        "cosmetic_console_assertions"
+      ],
+      "removed_fixtures": [
+        "tests/fixtures/pccf/input.log",
+        "tests/fixtures/pccf/dyana.log",
+        "tests/fixtures/pccf/pccf_molecule_gap100.dat",
+        "tests/fixtures/pccf/#1#pccf_molecule_gap100.dat"
+      ],
+      "documentation": "No PCCF-specific document existed; general lifecycle and output documentation remains untrusted pending the documentation cleanup.",
+      "notes": [
+        "Merged optional accepted-transfer event output into PCCF with a default of false.",
+        "Removed the duplicate temporary analysis module, selection entry, and test module.",
+        "Transfer events retain exact proton, donor-site, and acceptor-site atom IDs.",
+        "A later extension added acidic accept-then-donate and alkaline donate-then-accept chain mechanisms while rejecting direct back transfers in both modes."
+      ],
+      "verification": [
+        "python -m unittest tests.test_pccf_analysis tests.test_main: 15 passed",
+        "python -m py_compile analyses/pccf_analysis.py tests/test_pccf_analysis.py main.py",
+        "python -m unittest discover -s tests: 205 passed",
+        "post-extension python -m unittest tests.test_pccf_analysis: 9 passed",
+        "post-extension python -m unittest discover -s tests: 179 passed"
+      ]
+    },
+    {
+      "analysis": "idcf",
+      "status": "done",
+      "schema_removed": true,
+      "scientific_code_changed": true,
+      "tests_before": 7,
+      "tests_after": 5,
+      "retained_test_scope": [
+        "config_validation",
+        "optional_cutoff_and_unassigned_protons",
+        "interval_based_continuous_and_intermittent_correlation",
+        "state_and_summary_equilibrium_correction",
+        "frame_stride_time_conversion",
+        "complete_window_lifetime_statistics"
+      ],
+      "removed_test_scope": [
+        "per_analysis_prompt_plumbing",
+        "schema_default_transcript",
+        "cosmetic_console_assertions"
+      ],
+      "removed_fixtures": [],
+      "documentation": "No IDCF-specific document or fixture existed; the README support-list entry remains current and general documentation remains untrusted pending the documentation cleanup.",
+      "notes": [
+        "Removed the schema-only site reconciliation helper.",
+        "The lifetime histogram maximum defaults to the sampled correlation depth, including frame stride.",
+        "Intermittent IDCF now writes raw and TRAVIS-style equilibrium-corrected summary and state curves.",
+        "Dense per-identity correlation was replaced by direct interval accumulation limited to the requested depth.",
+        "Optional lifetime histograms use complete windows, independent gap merging, unclamped overflow, and state and overall means."
+      ],
+      "verification": [
+        "python -m unittest tests.test_idcf_analysis: 5 passed",
+        "python -m py_compile analyses/idcf_analysis.py tests/test_idcf_analysis.py",
+        "python -m unittest discover -s tests: 203 passed",
+        "post-extension python -m unittest tests.test_idcf_analysis -v: 5 passed",
+        "post-extension python -m unittest discover -s tests: 179 passed"
+      ]
+    },
+    {
+      "analysis": "perc",
+      "status": "done",
+      "schema_removed": true,
+      "scientific_code_changed": false,
+      "tests_before": 8,
+      "tests_after": 6,
+      "retained_test_scope": [
+        "config_validation",
+        "power_law_fit_and_insufficient_data",
+        "restricted_pathway_direction",
+        "directed_reachability_and_degree_statistics",
+        "undirected_growth_degree_and_loop_statistics",
+        "minimum_image_R_n"
+      ],
+      "removed_test_scope": [
+        "per_analysis_prompt_plumbing",
+        "runtime_array_layout",
+        "exact_output_headers",
+        "cosmetic_console_wording"
+      ],
+      "removed_fixtures": [],
+      "documentation": "No percolation-specific document or fixture existed; the README support-list entry remains current and general documentation remains untrusted pending the documentation cleanup.",
+      "notes": [
+        "Removed the schema-only compound reconciliation helper.",
+        "Retained acceptor-only and donor-only compound selection, optional seed restriction, and all three pathway directions in the direct prompt flow.",
+        "Graph construction, shell and reach accumulation, periodic distances, exponent fits, and degree and loop calculations were unchanged."
+      ],
+      "verification": [
+        "python -m unittest tests.test_percolation_analysis: 6 passed",
+        "python -m py_compile analyses/percolation_analysis.py tests/test_percolation_analysis.py",
+        "python -m unittest discover -s tests: 201 passed"
+      ]
+    },
+    {
+      "analysis": "ncount",
+      "status": "done",
+      "prompt_model": "explicit_before_pass",
+      "scientific_code_changed": false,
+      "tests_before": 10,
+      "tests_after": 4,
+      "retained_test_scope": [
+        "nested_config_validation",
+        "multi_observable_joint_and_marginal_probabilities",
+        "same_compound_intramolecular_exclusion",
+        "prepared_trajectory_numerical_regression"
+      ],
+      "removed_test_scope": [
+        "per_analysis_prompt_plumbing",
+        "duplicate_config_validation",
+        "resolved_runtime_array_layout",
+        "duplicate_programmatic_output_run",
+        "scripted_input_end_to_end",
+        "exact_output_headers_and_existence_checks"
+      ],
+      "removed_fixtures": [
+        "tests/fixtures/ncount/input.log",
+        "tests/fixtures/ncount/bu.dat",
+        "tests/fixtures/rncount/input.log",
+        "tests/fixtures/rncount/dyana.log",
+        "tests/fixtures/rncount/rncount_obs1_O-HO_H-H2O+H-HO.dat",
+        "tests/fixtures/rncount/rncount_obs2_H-HO_O-H2O+O-HO.dat",
+        "tests/fixtures/rncount/rncount_joint_O-HO_H-H2O+H-HO_H-HO_O-H2O+O-HO.dat",
+        "tests/fixtures/rncount/#1#rncount_obs1_O-HO_H-H2O+H-HO.dat",
+        "tests/fixtures/rncount/#1#rncount_obs2_H-HO_O-H2O+O-HO.dat",
+        "tests/fixtures/rncount/#1#rncount_joint_O-HO_H-H2O+H-HO_H-HO_O-H2O+O-HO.dat"
+      ],
+      "documentation": "No ncount-specific document existed; general lifecycle, topology, and output documentation remains untrusted pending the documentation cleanup.",
+      "notes": [
+        "Deleted the duplicate simple neighbor-count test module and retained the richer multi-observable coverage.",
+        "Kept only the prepared setup and numerical reference output required by the trajectory regression.",
+        "Neighbor counting, same-molecule exclusions, histogram accumulation, and normalization were unchanged."
+      ],
+      "verification": [
+        "python -m unittest tests.test_neighbor_count_analysis tests.test_ncount_end_to_end: 4 passed",
+        "python -m py_compile analyses/neighbor_count_analysis.py tests/test_neighbor_count_analysis.py tests/test_ncount_end_to_end.py",
+        "python -m unittest discover -s tests: 186 passed"
+      ]
+    },
+    {
+      "analysis": "cmsd",
+      "status": "done",
+      "prompt_model": "explicit_before_pass",
+      "scientific_code_changed": false,
+      "tests_before": 5,
+      "tests_after": 4,
+      "retained_test_scope": [
+        "config_validation",
+        "unsupported_assignment_case_warning",
+        "periodic_charge_hop_unwrapping_and_MSD",
+        "optional_charge_trajectory_output"
+      ],
+      "removed_test_scope": [
+        "per_analysis_prompt_plumbing",
+        "internal_charge_position_storage_assertion"
+      ],
+      "removed_fixtures": [],
+      "documentation": "No CMSD-specific document or fixture existed; general lifecycle, topology, and output documentation remains untrusted pending the documentation cleanup.",
+      "notes": [
+        "The unwrapped charge position is now asserted through the public charge-trajectory output rather than the internal charge_positions dictionary.",
+        "The warning about unsupported acceptor radii and free-floating protons remains covered without replaying the prompt flow.",
+        "Charge assignment, identity matching, periodic unwrapping, and MSD accumulation were unchanged."
+      ],
+      "verification": [
+        "python -m unittest tests.test_charge_msd_analysis: 4 passed",
+        "python -m py_compile analyses/charge_msd_analysis.py tests/test_charge_msd_analysis.py",
+        "python -m unittest discover -s tests: 185 passed"
+      ]
+    },
+    {
+      "analysis": "hbond",
+      "status": "done",
+      "prompt_model": "explicit_before_pass",
+      "scientific_code_changed": false,
+      "tests_before": 17,
+      "tests_after": 12,
+      "retained_test_scope": [
+        "config_validation",
+        "bridge_and_directed_identity",
+        "proton_identity_replacement",
+        "minimum_image_geometry",
+        "assignment_cutoff_and_unassigned_protons",
+        "intermittent_bond_and_neighbor_correlations",
+        "formation_and_breaking_hysteresis",
+        "FFT_correlation_normalization",
+        "physical_lag_spacing",
+        "kinetic_fit_and_fit_window",
+        "empty_and_underdetermined_results"
+      ],
+      "removed_test_scope": [
+        "per_analysis_prompt_and_CLI_plumbing",
+        "frame_loop_state_flags",
+        "open_bond_and_interval_dictionary_layout",
+        "duplicate_multi_acceptor_geometry_case",
+        "exact_threshold_boundary_cases",
+        "exact_console_wording"
+      ],
+      "removed_fixtures": [],
+      "documentation": "docs/hbond_analysis.md was checked against the implementation and reinstated as current reference. docs/travis_hbond_implementation_notes.md remains flagged as an untrusted research source rather than current Dyana documentation.",
+      "notes": [
+        "Converted periodic-geometry and hysteresis coverage from internal bond-state assertions to numerical correlation outputs.",
+        "Retained the direct FFT regression because it protects pooled normalization of c(t) and n(t).",
+        "Hydrogen assignment, bond geometry, hysteresis, correlations, and kinetic fitting were unchanged."
+      ],
+      "verification": [
+        "python -m unittest tests.test_hbond_analysis: 12 passed",
+        "python -m py_compile analyses/hbond_analysis.py tests/test_hbond_analysis.py",
+        "python -m unittest discover -s tests: 180 passed"
+      ]
+    },
+    {
+      "analysis": "sdf",
+      "status": "done",
+      "prompt_model": "explicit_before_pass",
+      "scientific_code_changed": false,
+      "tests_before": 11,
+      "tests_after": 10,
+      "retained_test_scope": [
+        "config_validation",
+        "three_dimensional_rotation_and_minimum_image_geometry",
+        "CUBE_grid_units_and_trilinear_density",
+        "absolute_and_relative_density_normalization",
+        "reference_molecule_exclusion_and_self_observation",
+        "missing_observed_types_and_degenerate_references",
+        "even_and_odd_XY_cut_planes",
+        "axial_rotation_and_cylindrical_density",
+        "axial_plot_script_generation"
+      ],
+      "removed_test_scope": [
+        "per_analysis_prompt_and_CLI_plumbing",
+        "internal_group_count_and_exposure_layout",
+        "internal_valid_and_skipped_context_counters",
+        "duplicate_axial_shell_boundary_case",
+        "exact_plot_script_defaults_colors_and_source_structure"
+      ],
+      "removed_fixtures": [],
+      "documentation": "docs/sdf_analysis.md was checked against the implementation and reinstated as current reference. The TRAVIS 2D and 3D SDF notes remain flagged as untrusted research sources rather than current Dyana documentation.",
+      "notes": [
+        "Replaced raw accumulator assertions with checks against generated CUBE and table data.",
+        "The axial self-observation regression now checks the normalized result of one selected atom per reference context rather than the raw count across contexts.",
+        "Coordinate transforms, deposition, normalization, exclusions, and output generation were unchanged."
+      ],
+      "verification": [
+        "python -m unittest tests.test_sdf_analysis: 10 passed",
+        "python -m py_compile analyses/sdf_analysis.py tests/test_sdf_analysis.py",
+        "python -m unittest discover -s tests: 179 passed"
+      ]
+    },
+    {
+      "analysis": "cluster",
+      "status": "done",
+      "prompt_model": "explicit_before_pass",
+      "scientific_code_changed": false,
+      "tests_before": 5,
+      "tests_after": 3,
+      "retained_test_scope": [
+        "config_validation",
+        "minimum_image_cluster_connectivity",
+        "cluster_occurrence_statistics",
+        "compound_and_size_population_statistics",
+        "cluster_autocorrelation"
+      ],
+      "removed_test_scope": [
+        "per_analysis_prompt_plumbing",
+        "optional_dependency_skip_bridge",
+        "internal_cluster_histogram_and_frame_count_layout",
+        "duplicate_programmatic_run_and_file_existence_smoke_test",
+        "exact_output_header_text"
+      ],
+      "removed_fixtures": [],
+      "documentation": "No cluster-specific document or fixture existed; README and general lifecycle, topology, and output documentation remain pending their broader documentation cleanup.",
+      "notes": [
+        "Replaced internal counter assertions with numerical checks against cluster occurrence, population, and size outputs.",
+        "Added a focused CACF regression for one persistent and one interrupted cluster instance.",
+        "Cluster graph construction, hashing, statistics, coordinate output, and autocorrelation code were unchanged."
+      ],
+      "verification": [
+        "python -m unittest tests.test_cluster_analysis: 3 passed",
+        "python -m py_compile analyses/cluster_analysis.py tests/test_cluster_analysis.py",
+        "python -m unittest discover -s tests: 177 passed"
+      ]
+    },
+    {
+      "analysis": "ptnc",
+      "status": "done",
+      "prompt_model": "explicit_before_pass",
+      "schema_removed": "already_complete",
+      "scientific_code_changed": true,
+      "tests_before": 3,
+      "tests_after": 3,
+      "retained_test_scope": [
+        "config_validation",
+        "binary_donor_and_acceptor_neighbor_profiles",
+        "neighbor_count_histogram_frequencies_and_probabilities",
+        "ranked_neighbor_distances_and_shared_atom_probabilities",
+        "donor_acceptor_and_proton_distance_profiles",
+        "outer_hydrogen_dihedral_and_transferred_proton_angle_profiles",
+        "transfer_participant_exclusion"
+      ],
+      "removed_test_scope": [
+        "per_analysis_prompt_plumbing",
+        "removed_continuous_count_field_introspection",
+        "optional_dependency_skip_bridge",
+        "runtime_observed_site_accumulator_layout",
+        "exact_output_header_text",
+        "obsolete_continuous_output_absence_check"
+      ],
+      "removed_fixtures": [],
+      "documentation": "No PTNC-specific document or fixture existed; general analysis listings and output documentation remain pending their broader documentation cleanup.",
+      "notes": [
+        "PTNC already used an explicit prompt_config() and had no CONFIG_SCHEMA, schema imports, or schema-only helpers.",
+        "Replaced accumulator assertions with numerical checks against all four public PTNC output types.",
+        "Event parsing, exclusions, neighbor counting, histogramming, and ranked distances were unchanged.",
+        "A later extension added minimum-image H-O-O-H and O-H-O angular profiles to ptnc_geometry output."
+      ],
+      "verification": [
+        "python -m unittest tests.test_transfer_neighbor_count_analysis: 3 passed",
+        "python -m py_compile analyses/transfer_neighbor_count_analysis.py tests/test_transfer_neighbor_count_analysis.py",
+        "python -m unittest discover -s tests: 177 passed",
+        "post-extension python -m unittest tests.test_transfer_neighbor_count_analysis: 3 passed",
+        "post-extension python -m unittest discover -s tests: 174 passed"
+      ]
+    },
+    {
+      "analysis": "psdf",
+      "status": "done",
+      "prompt_model": "explicit_before_pass",
+      "scientific_code_changed": false,
+      "tests_before": 6,
+      "tests_after": 6,
+      "retained_test_scope": [
+        "config_validation",
+        "signed_meridional_grid_symmetry_and_normalization",
+        "finite_radial_and_cone_corrections",
+        "multi_atom_reference_pair_expansion",
+        "midpoint_mirror_distribution",
+        "one_data_file_and_plot_script_per_observed_group",
+        "generated_plot_script_syntax"
+      ],
+      "removed_test_scope": [
+        "per_analysis_prompt_and_CLI_plumbing",
+        "runtime_reference_pair_and_context_counters",
+        "runtime_histogram_array_totals",
+        "exact_plot_template_dimensions_defaults_and_source_structure"
+      ],
+      "removed_fixtures": [],
+      "documentation": "No current pSDF-specific product document or fixture existed. docs/travis_psdf_implementation_notes.md remains flagged as an untrusted research source, and the accurate pSDF entry in the general output-format document remains pending that document's broader replacement.",
+      "notes": [
+        "Reference selection expansion is now tested by comparing the combined public probability field with the two explicit pair fields.",
+        "Midpoint reflection is now checked through reflected probability coordinates rather than raw count-array weight.",
+        "Coordinate projection, corrections, deposition, normalization, mirroring, and plot generation were unchanged."
+      ],
+      "verification": [
+        "python -m unittest tests.test_psdf_analysis: 6 passed",
+        "python -m py_compile analyses/psdf_analysis.py tests/test_psdf_analysis.py",
+        "python -m unittest discover -s tests: 177 passed"
+      ]
+    },
+    {
+      "analysis": "ptsdf_and_ptpsdf",
+      "status": "done",
+      "prompt_model": "explicit_before_pass",
+      "scientific_code_changed": false,
+      "tests_before": 12,
+      "tests_after": 10,
+      "retained_test_scope": [
+        "config_event_and_window_validation",
+        "automatic_event_window_frame_range",
+        "ptpsdf_midpoint_axis_and_probability_normalization",
+        "transferred_and_outer_hydrogen_separation",
+        "ptpsdf_intensity_scale",
+        "ptsdf_reference_geometry_and_CUBE_outputs",
+        "transfer_complex_exclusions",
+        "donor_and_acceptor_reference_modes",
+        "invalid_reference_rejection",
+        "minimum_image_reference_geometry",
+        "ensemble_mean_reference_angle"
+      ],
+      "removed_test_scope": [
+        "per_analysis_prompt_and_CLI_plumbing",
+        "runtime_context_counters",
+        "runtime_histogram_and_field_arrays",
+        "runtime_reference_coordinate storage",
+        "exact_plot_template_defaults_colors_and_source_structure",
+        "duplicate_invalid_reference_tests",
+        "cosmetic_filename_and_comment assertions"
+      ],
+      "removed_fixtures": [],
+      "documentation": "No current ptsdf/ptpsdf-specific product document or fixture existed. Their explicitly temporary status remains for the supported-analysis-surface cleanup to resolve.",
+      "notes": [
+        "Replaced internal field and reference-coordinate assertions with checks against generated probability tables, CUBE fields, XYZ references, and reference-statistics tables.",
+        "Kept numerical intensity-scale checks because the scale is a user-facing result needed for cross-trajectory comparison.",
+        "Event scheduling, reference construction, exclusions, deposition, normalization, and output generation were unchanged."
+      ],
+      "verification": [
+        "python -m unittest tests.test_transfer_sdf_analysis: 10 passed",
+        "python -m py_compile analyses/transfer_sdf_analysis.py tests/test_transfer_sdf_analysis.py",
+        "python -m unittest discover -s tests: 175 passed"
+      ]
+    },
+    {
+      "analysis": "base_analysis_and_frame_loop",
+      "status": "done",
+      "scientific_code_changed": false,
+      "tests_before": 5,
+      "tests_after": 4,
+      "retained_test_scope": [
+        "frame_loop_config_defaults_and_validation",
+        "finite_static_frame_range",
+        "start_frame_and_stride_sampling_grid",
+        "dynamic_topology_rejection_without_grid_shift"
+      ],
+      "removed_test_scope": [
+        "duplicated_static_and_dynamic_loop_counters",
+        "extra_terminal_read_behavior"
+      ],
+      "removed_fixtures": [],
+      "documentation": "Updated docs/analysis_config_lifecycle.md with fixed-grid stride semantics and the optional topology-update hook. The document remains untrusted pending its broader shortening and final validation.",
+      "notes": [
+        "Finite frame ranges now stop before an unnecessary read and cannot become negative when frame_stride exceeds the remaining range.",
+        "A rejected dynamic-topology frame no longer shifts the configured sampling grid.",
+        "BaseAnalysis now supplies the default successful post_compound_update implementation; eight exact no-op overrides were removed.",
+        "All remaining BaseAnalysis helpers have multiple production callers or isolate a coherent lifecycle step.",
+        "The broad ValueError-as-EOF convention remains unchanged by explicit request and is deferred for trajectory-I/O cleanup.",
+        "Fluent return-self values and temporary-analysis frame-loop overrides remain candidates for later framework review, but are not compatibility shims."
+      ],
+      "verification": [
+        "python -m unittest tests.test_base_analysis_frame_loop: 4 passed",
+        "python -m py_compile analyses/common/base_analysis.py and affected analyses/tests: passed",
+        "python -m unittest discover -s tests: 174 passed"
+      ]
+    },
+    {
+      "analysis": "workflow_prompts_and_prepared_setup",
+      "status": "done",
+      "scientific_code_changed": false,
+      "tests_before": 9,
+      "tests_after": 7,
+      "retained_test_scope": [
+        "reviewed_bond_edits_and_saved_setup_reuse_on_a_real_trajectory",
+        "continued_frame_reading_after_setup",
+        "accept_same_compound_types_with_different_counts",
+        "reject_compound_type_or_canonical_label_mismatch",
+        "reject_unsupported_setup_version_and_changed_bond_overrides",
+        "close_trajectory_on_setup_failure"
+      ],
+      "removed_test_scope": [
+        "isolated_cell_vector_prompt_and_lammps_placeholder",
+        "duplicate_file_handle_and_serialization_checks",
+        "dummy_topology_and_workflow_subclass_scaffolding"
+      ],
+      "documentation": "No standalone workflow document. Keep the prepared-setup section of docs/runtime_topology_model.md for review, but its supported-analysis list is outdated. The programmatic path in docs/analysis_config_lifecycle.md should clarify that a saved setup is optional. Both documents remain untrusted pending documentation cleanup.",
+      "notes": [
+        "No legacy imports or compatibility shims found in these modules.",
+        "Use the instance input provider throughout. Share topology display code and route optional compound PDFs through managed output.",
+        "Removed the PreparedSetup wrapper; keep metadata in the JSON only. Format v2 records bond-distance overrides and rejects incompatible versions and bond settings on load without a compatibility bridge.",
+        "Close the trajectory if setup fails before returning it to the caller.",
+        "Deferred by request: review can accept topology from a later frame, but saved setup reload still reconstructs from frame one."
+      ],
+      "verification": [
+        "python -B -m unittest tests.test_workflow_prompts tests.test_prepared_setup: 7 passed",
+        "python -B -m unittest discover -s tests: 174 passed"
+      ]
+    },
+    {
+      "analysis": "io_support",
+      "status": "done",
+      "scientific_code_changed": false,
+      "tests_before": 20,
+      "tests_after": 9,
+      "retained_test_scope": [
+        "answer_log_replay_including_defaults_and_fallbacks",
+        "numeric_input_validation_and_missing_required_input",
+        "ansi_free_console_log_and_non_unicode_run_header",
+        "run_context_paths_and_command",
+        "table_values_row_validation_and_overwrite_policy"
+      ],
+      "removed_test_scope": [
+        "unused_output_metadata_module",
+        "duplicate_log_writing_and_directory_creation",
+        "exact_prompt_and_console_transcripts",
+        "exact_header_version_order_and_formatting",
+        "exact_backup_names_and_rotation_messages"
+      ],
+      "documentation": "docs/interactive_console_output.md remains pending CLI review (missing the command line in its header inventory and uses a local absolute link). docs/output_table_format.md still describes DAT layout but its analysis inventory is stale; replace it in the CSV pass.",
+      "notes": [
+        "Removed unused output_metadata.py, the output-path alias, and the unused console append option. No legacy imports remain in io_support.",
+        "Shared input-log handling; scripted answers are consumed without repeated list shifting. Record fallback answers to blank required entries so the resulting log can be replayed.",
+        "Removed redundant raw-row buffering in the table writer without changing DAT output. Fixed-width formatting still buffers formatted rows; migrate it with the plot template's DAT reader under CLEAN-008.",
+        "Review the banner-specific segmented rendering and console state lifecycle during CLI cleanup. The input and console logs still bypass the managed table overwrite policy; address that under CLEAN-010.",
+        "Keep the plot writer and template: both pSDF paths use them. Generated scripts derive color-scale filenames and save images directly; review those names and overwrite behavior during output cleanup."
+      ],
+      "verification": [
+        "Focused io_support and pSDF/transfer SDF tests: 25 passed",
+        "python -B -m unittest discover -s tests: 163 passed"
+      ]
+    },
+    {
+      "analysis": "core",
+      "status": "done",
+      "scientific_code_changed": false,
+      "tests_before": 17,
+      "tests_after": 13,
+      "retained_test_scope": [
+        "periodic_geometry",
+        "bond_configuration_defaults_and_pair_override_validation",
+        "lammps_atom_id_order_box_and_coordinate_wrapping",
+        "malformed_xyz_and_missing_lammps_coordinate_columns",
+        "water_and_koh_topology_with_atom_selection_and_forbidden_bonds",
+        "peroxide_label_mapping_and_pair_cutoff_effect"
+      ],
+      "removed_test_scope": [
+        "fixture_reads_duplicated_by_analysis_regressions",
+        "registry_and_atom_lookup_array_layout",
+        "isolated_label_helper_tests_replaced_by_topology_selection",
+        "duplicate_config_override_test_and_optional_dependency_guards"
+      ],
+      "documentation": "docs/runtime_topology_model.md remains untrusted: update its production/beta inventory and absolute links, and distinguish template-local labels from persistent atom identity across rebuilds. Keep the topology and cutoff descriptions for revision.",
+      "notes": [
+        "Removed unused half_box_size and get_molecule_coords and inlined redundant sort-key and selection helpers. No legacy analysis imports found.",
+        "Label matching was moved into core in the CLI and packaging pass. Review the unused compound_type_key field on ResolvedSelection with its consumers.",
+        "Trajectory readers and graph recognition share one class. Review duplicate graph construction and the repeated isomorphism search before considering any larger split; keep graph matching and canonical label behavior unchanged in this pass.",
+        "Bond settings are read into mutable module globals; consider explicit ownership only if needed. The workflow function named get_average_bond_lengths actually reports RMS lengths; clarify the label rather than silently changing the statistic.",
+        "LAMMPS ignores box tilt and lower-bound offsets in coordinate wrapping, and does not explicitly validate the element column. Leave fixes to DOCBACK-005; the current frame-loop EOF convention is unchanged."
+      ],
+      "verification": [
+        "python -B -m unittest tests.test_app_config tests.test_geometry tests.test_lammps_loader tests.test_trajectory_fixtures: 13 passed",
+        "python -B -m unittest discover -s tests: 159 passed"
+      ]
+    },
+    {
+      "analysis": "cli_packaging_and_utils",
+      "status": "done",
+      "scientific_code_changed": false,
+      "tests_before": 5,
+      "tests_after": 2,
+      "retained_test_scope": ["cli_beta_gating_and_warning", "scripted_cli_run_and_managed_output"],
+      "removed_test_scope": ["mocked_menu_calls_and_argument_forwarding", "single_use_output_defaults_wrapper"],
+      "documentation": "Updated README install and run instructions; removed the link to an untracked guide. The broader documentation review remains open.",
+      "notes": [
+        "Keep package metadata in setup.cfg and keep the minimal setup.py for Ubuntu 22.04 installation. The pyproject.toml-only layout built UNKNOWN with Ubuntu's pip 22.0.2. Uninstalled source runs do not parse build metadata for the banner.",
+        "Moved config.json into core and included it in the wheel so source and installed runs use the same bond settings.",
+        "Moved label matching into core.topology and deleted utils.py. The two retained legacy reference files still contain old prompt imports and are not runnable or packaged.",
+        "Removed the output-defaults wrapper and redundant CLI output/log setup. Reject unsupported trajectory extensions before changing console or output state.",
+        "Defer coordinated CLI error handling and log overwrite policy. Generic top-level packages still risk name collisions; defer renaming until packaging and CI hardening."
+      ],
+      "verification": [
+        "Focused CLI, config, run-header, cluster, and topology tests: 14 passed",
+        "python -B -m unittest discover -s tests: 156 passed",
+        "After restoring setup.cfg and setup.py, verified local pip install . on Windows/Python 3.12, CLI help, packaged bond settings, plot template, and exclusion of legacy sources and utils.py."
+      ]
+    }
+  ],
+  "cleanup_tasks": [
+    {
+      "id": "CLEAN-001",
+      "status": "done",
+      "phase": 1,
+      "goal": "define_supported_analysis_surface",
+      "production_analyses": ["rdf", "adf", "cdf", "dens", "ncount", "perc", "cluster", "pccf", "dacf", "idcf", "cmsd", "hbond", "top", "lsi", "q6"],
+      "beta_analyses": ["sdf", "psdf", "ptnc", "ptxyz", "ptsdf", "ptpsdf"],
+      "actions": [
+        "Keep accepted proton-transfer event output as an optional PCCF feature.",
+        "Expose event-conditioned analyses only with --beta and warn on selection that systems other than OH- + H2O have not been well tested.",
+        "Expose sdf and psdf only with --beta.",
+        "Align the CLI menu, README, and supported-surface tests."
+      ],
+      "acceptance": [
+        "One authoritative analysis registry exists.",
+        "No temporary analysis is presented as production.",
+        "No duplicate PCCF analysis selection remains."
+      ],
+      "depends_on": []
+    },
+    {
+      "id": "CLEAN-002",
+      "status": "done",
+      "phase": 1,
+      "goal": "retain_but_isolate_legacy_code",
+      "actions": [
+        "Keep analyses/legacy/adf3b_analysis.py and analyses/legacy/surface_voronoi.py as references for later reimplementation; remove other obsolete legacy files.",
+        "Apply general legacy cleanup to the active path, not to the intentionally retained reference sources.",
+        "Exclude legacy modules from the supported CLI, tests, installed packages, and compatibility requirements.",
+        "Do not add bridges from supported code to legacy APIs."
+      ],
+      "acceptance": [
+        "analyses/legacy still exists.",
+        "Supported code has no runtime dependency on legacy modules.",
+        "Legacy behavior does not constrain supported tests or interfaces."
+      ],
+      "depends_on": [
+        "CLEAN-001"
+      ]
+    },
+    {
+      "id": "CLEAN-003",
+      "status": "done",
+      "phase": 2,
+      "goal": "replace_schema_prompting",
+      "actions": [
+        "Give every supported analysis a config dataclass, explicit prompt_config(), and configure(config).",
+        "Retain only small shared prompt helpers for genuinely repeated selections and criteria.",
+        "Remove CONFIG_SCHEMA usage.",
+        "Remove framework/analysis_params.py and framework/config_builder.py after migration.",
+        "Delete schema-specific tests instead of preserving schema compatibility."
+      ],
+      "acceptance": [
+        "No supported analysis defines CONFIG_SCHEMA.",
+        "No production import references analysis_params or config_builder.",
+        "Interactive and programmatic paths still meet at configure(config)."
+      ],
+      "depends_on": [
+        "CLEAN-001"
+      ],
+      "notes": [
+        "Removed framework/analysis_params.py, framework/config_builder.py, framework/config_schema.py, and the framework package.",
+        "Removed CONFIG_SCHEMA and redundant CONFIG_CLASS handling from BaseAnalysis and supported analyses.",
+        "Deleted schema-specific tests; retained frame-loop validation with the BaseAnalysis lifecycle tests."
+      ],
+      "verification": [
+        "Repository Python schema-reference audit: no matches",
+        "python -m compileall -q analyses core io_support workflow main.py tests: passed",
+        "python -m unittest discover -s tests: 192 passed"
+      ]
+    },
+    {
+      "id": "CLEAN-004",
+      "status": "done",
+      "phase": 2,
+      "goal": "preserve_computational_reuse_without_prompt_dsl",
+      "actions": [
+        "Keep the runtime pair selector where reference-observed pair logic is shared.",
+        "Keep shared RDF, ADF, and CDF channel computation where it removes real duplication.",
+        "Remove pair-selector and channel schema factories.",
+        "Use direct shared prompt helpers rather than declarative prompt objects."
+      ],
+      "acceptance": [
+        "Runtime pair and channel algorithms remain shared.",
+        "Prompt DSL types are not required by runtime science code.",
+        "No duplicated RDF, ADF, CDF, TOP, Q6, or DACF geometry implementation is introduced."
+      ],
+      "depends_on": [
+        "CLEAN-003"
+      ],
+      "notes": [
+        "Runtime PairSelector and shared RDF, ADF, and CDF channel implementations remain in place.",
+        "Shared prompt reuse is implemented through direct functions rather than declarative schema objects."
+      ]
+    },
+    {
+      "id": "CLEAN-005",
+      "status": "done",
+      "phase": 2,
+      "goal": "simplify_lifecycle_framework",
+      "actions": [
+        "Keep BaseAnalysis, FrameLoopConfig, and the shared frame loop.",
+        "Provide a default no-op topology-update method for analyses that disable updates.",
+        "Remove repeated no-op post_compound_update implementations.",
+        "Remove TopologyConfig, AnalysisRunConfig, and the JSON run-config loader unless adopted by a real supported workflow.",
+        "Remove lifecycle helpers that have no production caller."
+      ],
+      "acceptance": [
+        "The lifecycle has one documented path.",
+        "Static analyses do not implement boilerplate lifecycle methods.",
+        "Unused configuration scaffolding is absent from supported code."
+      ],
+      "depends_on": [
+        "CLEAN-003"
+      ],
+      "completed_actions": [
+        "Moved FrameLoopConfig into analyses/common/base_analysis.py.",
+        "Removed unused TopologyConfig, AnalysisRunConfig, and load_analysis_run_config.",
+        "Kept core/app_config.py and workflow/prepared_setup.py JSON loading unchanged.",
+        "Removed the obsolete framework package from setup.cfg.",
+        "Provided the default successful post_compound_update method.",
+        "Removed eight repeated no-op post_compound_update implementations.",
+        "Audited remaining lifecycle helpers and retained only helpers with multiple callers or a coherent lifecycle responsibility.",
+        "Corrected finite frame-range advancement and preserved a fixed stride grid when dynamic topology rejects a frame."
+      ],
+      "verification": [
+        "python -m unittest tests.test_base_analysis_frame_loop: 4 passed",
+        "python -m unittest tests.test_prepared_setup tests.test_workflow_prompts tests.test_app_config: 12 passed",
+        "python -m unittest tests.test_main: 8 passed",
+        "python -m unittest discover -s tests: 174 passed"
+      ]
+    },
+    {
+      "id": "CLEAN-006",
+      "status": "todo",
+      "phase": 3,
+      "goal": "standardize_terminology",
+      "actions": [
+        "Adopt neighbor as the standard spelling.",
+        "Standardize donor, acceptor, sampled frame, lag, correlation depth, and time offset.",
+        "Standardize unit names and unit placement.",
+        "Standardize capitalization, punctuation, and numbered choice formatting.",
+        "Apply the terminology to prompts, logs, docs, headers, output columns, and filenames."
+      ],
+      "acceptance": [
+        "A machine-checkable terminology list exists.",
+        "Public text does not mix neighbor and neighbour.",
+        "Equivalent concepts use the same term across analyses."
+      ],
+      "depends_on": [
+        "CLEAN-001"
+      ]
+    },
+    {
+      "id": "CLEAN-007",
+      "status": "todo",
+      "phase": 3,
+      "goal": "standardize_interactive_user_experience",
+      "actions": [
+        "Use one compound-selection presentation.",
+        "Use one atom-selection wording pattern.",
+        "Use numbered choices with consistent defaults.",
+        "Use one warning and validation style.",
+        "Use one concise final results summary pattern.",
+        "Keep analysis-specific prompt behavior only when scientifically required."
+      ],
+      "acceptance": [
+        "Common interactions have identical wording and formatting.",
+        "Ordinary invalid input is handled without a traceback.",
+        "Console output does not repeat information unnecessarily."
+      ],
+      "depends_on": [
+        "CLEAN-003",
+        "CLEAN-006"
+      ]
+    },
+    {
+      "id": "CLEAN-008",
+      "status": "done",
+      "phase": 3,
+      "goal": "replace_tables_with_streaming_csv",
+      "actions": [
+        "Replace fixed-width DAT tables with semicolon CSV and migrate plot and transfer-event readers.",
+        "Write headers and data without embedded metadata by default.",
+        "Stream rows instead of materializing complete tables.",
+        "Keep CUBE and XYZ for data that require those formats.",
+        "Update analysis outputs and tests in the same change."
+      ],
+      "acceptance": [
+        "Shared tabular outputs use CSV.",
+        "Large tables are written incrementally.",
+        "CSV files contain no comment metadata unless explicitly approved."
+      ],
+      "verification": ["Full suite: 156 passed; PCCF CSV event round trip and generated plot CSV reader checked."],
+      "depends_on": [
+        "CLEAN-001"
+      ]
+    },
+    {
+      "id": "CLEAN-009",
+      "status": "done",
+      "phase": 3,
+      "goal": "define_output_filename_contract",
+      "actions": [
+        "Use predictable names based on analysis, quantity, and only necessary selection identity.",
+        "Remove the filename hash fallback; shorten overlong names without hashes.",
+        "Allocate duplicate paths within each run using numbered suffixes.",
+        "Keep frame windows on transfer-window tables and distinguish quantities consistently.",
+        "Prevent collisions when different compound types share a formula.",
+        "Define names for CSV, CUBE, XYZ, and generated plotting scripts."
+      ],
+      "acceptance": [
+        "Every supported output follows one naming contract.",
+        "Filename meaning is recoverable without reading implementation code.",
+        "Distinct outputs cannot silently collide."
+      ],
+      "verification": ["Checked same-run duplicates, CDF marginal collisions, and overlong companion filenames."],
+      "depends_on": [
+        "CLEAN-008"
+      ]
+    },
+    {
+      "id": "CLEAN-010",
+      "status": "done",
+      "phase": 3,
+      "goal": "simplify_overwrite_policy",
+      "actions": [
+        "Keep backup rotation for managed analysis files and compound PDFs; --force normally replaces managed outputs.",
+        "Apply the same rotation and force-overwrite policy to dyana.log.",
+        "Replace input.log without rotation only after validating the extension and opening the trajectory."
+      ],
+      "acceptance": [
+        "Rotation between runs is separate from duplicate names within a run.",
+        "No managed output can replace an active input path.",
+        "Tests do not create rotated fixture files."
+      ],
+      "verification": ["CLI smoke checks preserved input.log on startup failures and verified default rotation and forced replacement of dyana.log."],
+      "depends_on": [
+        "CLEAN-009"
+      ]
+    },
+    {
+      "id": "CLEAN-011",
+      "status": "in_progress",
+      "phase": 2,
+      "goal": "remove_dead_supported_infrastructure",
+      "actions": [
+        "Audit and remove unused configuration types, wrappers, helpers, imports, and tests.",
+        "Do not remove analyses/legacy."
+      ],
+      "completed_actions": [
+        "Removed io_support/output_metadata.py and its tests; there was no production caller.",
+        "Moved label matching into core.topology and removed utils.py and its global prompt wrappers."
+      ],
+      "acceptance": [
+        "Every non-legacy module has a production caller or documented public purpose.",
+        "Dead-code tests are removed with dead code.",
+        "Supported code does not depend on global prompt state."
+      ],
+      "depends_on": [
+        "CLEAN-002",
+        "CLEAN-003",
+        "CLEAN-005"
+      ]
+    },
+    {
+      "id": "CLEAN-012",
+      "status": "todo",
+      "phase": 4,
+      "goal": "simplify_large_analysis_modules",
+      "actions": [
+        "Review cluster, transfer SDF, PTNC, percolation, IDCF, and PCCF.",
+        "Remove dead options, repeated setup and output logic, unnecessary intermediate objects, and excessive single-use helpers.",
+        "Split code only where a responsibility or algorithm is independently reused.",
+        "Do not use line count alone as a reason to introduce abstractions."
+      ],
+      "acceptance": [
+        "Each retained function has a clear responsibility.",
+        "No compatibility-only branch remains.",
+        "Hot paths avoid unnecessary Python objects and repeated work."
+      ],
+      "depends_on": [
+        "CLEAN-001",
+        "CLEAN-003",
+        "CLEAN-008",
+        "CLEAN-013",
+        "CLEAN-016"
+      ]
+    },
+    {
+      "id": "CLEAN-013",
+      "status": "todo",
+      "phase": 1,
+      "goal": "define_scientific_contracts",
+      "actions": [
+        "Define identity rules for every supported analysis.",
+        "Define static or dynamic topology behavior.",
+        "Define periodic-boundary and minimum-image behavior.",
+        "Define exclusions, normalization, units, output quantities, and limitations.",
+        "Audit RDF, ADF, TOP, Q6, LSI, density, correlation analyses, and reactive proton analyses against trusted definitions.",
+        "Use accepted contracts instead of existing tests as the source of truth."
+      ],
+      "acceptance": [
+        "Every production analysis has an accepted contract record.",
+        "Every output column has a definition and unit.",
+        "Known scientific limitations are explicit."
+      ],
+      "depends_on": [
+        "CLEAN-001"
+      ]
+    },
+    {
+      "id": "CLEAN-014",
+      "status": "in_progress",
+      "phase": 4,
+      "goal": "rebuild_test_strategy",
+      "actions": [
+        "Retain trusted scientific regression tests.",
+        "Retain focused numerical tests for shared geometry, topology, selectors, histograms, and correlations.",
+        "Retain a small number of CLI and end-to-end smoke tests.",
+        "Remove schema tests.",
+        "Remove exact prompt transcript and cosmetic console assertions.",
+        "Allow exact output names when opening expected results; keep naming behavior checks in the shared writer tests.",
+        "Remove duplicated config tests and obsolete compatibility expectations.",
+        "Update or remove tests when accepted behavior changes."
+      ],
+      "acceptance": [
+        "Tests validate accepted behavior rather than implementation shape.",
+        "Analysis tests prioritize numerical results over filename assertions.",
+        "The suite runs without uncontrolled console output.",
+        "Each production analysis has at least one trusted scientific regression or explicitly recorded validation gap."
+      ],
+      "depends_on": [
+        "CLEAN-003",
+        "CLEAN-008",
+        "CLEAN-013"
+      ]
+    },
+    {
+      "id": "CLEAN-015",
+      "status": "done",
+      "phase": 4,
+      "goal": "clean_test_fixtures",
+      "actions": [
+        "Remove rncount remnants.",
+        "Remove #N# rotated files.",
+        "Remove generated logs that are not assertions.",
+        "Remove obsolete output snapshots.",
+        "Document the scientific purpose and provenance of every retained fixture."
+      ],
+      "acceptance": [
+        "No fixture exists only because an old implementation produced it.",
+        "No backup-rotation artifacts are tracked.",
+        "Fixture documentation identifies expected behavior."
+      ],
+      "verification": ["Regenerated four CSV references and checked them against the previous numerical baselines; all 156 tests passed after cleanup."],
+      "depends_on": [
+        "CLEAN-009",
+        "CLEAN-010",
+        "CLEAN-014"
+      ]
+    },
+    {
+      "id": "CLEAN-016",
+      "status": "todo",
+      "phase": 1,
+      "goal": "establish_performance_baselines",
+      "actions": [
+        "Benchmark representative RDF, TOP, Q6, PCCF, percolation, SDF, and correlation runs.",
+        "Measure selector construction, KD-tree construction, topology rebuilding, Python inner loops, and output writing.",
+        "Record trajectory size, frame count, configuration, runtime, and peak memory.",
+        "Require explicit review for meaningful performance regressions."
+      ],
+      "acceptance": [
+        "Repeatable benchmark commands and inputs exist.",
+        "Baseline runtime and memory results are recorded.",
+        "Cleanup changes can be compared against the baseline."
+      ],
+      "depends_on": [
+        "CLEAN-001"
+      ]
+    },
+    {
+      "id": "CLEAN-017",
+      "status": "todo",
+      "phase": 3,
+      "goal": "make_supported_failures_explicit",
+      "actions": [
+        "Reject normal unsupported inputs clearly, including triclinic boxes where relevant.",
+        "Validate ordinary compound, label, topology, box, and trajectory input errors at user boundaries.",
+        "Avoid defensive machinery for astronomically unlikely internal states.",
+        "Define which failures stop execution and which are recoverable warnings."
+      ],
+      "acceptance": [
+        "Ordinary user errors do not expose raw tracebacks.",
+        "Unsupported scientific cases name the violated limitation.",
+        "Failure handling remains small and direct."
+      ],
+      "depends_on": [
+        "CLEAN-007",
+        "CLEAN-013"
+      ]
+    },
+    {
+      "id": "CLEAN-018",
+      "status": "todo",
+      "phase": 5,
+      "goal": "replace_documentation_set",
+      "actions": [
+        "Stop ignoring docs/ in Git.",
+        "Add a short documentation index.",
+        "Use relative links only.",
+        "Keep current user reference, developer architecture, scientific analysis reference, and a concise roadmap.",
+        "Convert valid CDF design content into current scientific reference.",
+        "Remove the CDF implementation checklist after recovered items are resolved.",
+        "Revise README against the final supported analysis surface and CLI."
+      ],
+      "acceptance": [
+        "All authoritative docs are tracked.",
+        "No authoritative doc describes planned behavior as current behavior.",
+        "No authoritative link contains an absolute local path.",
+        "All non-authoritative docs have been revised, archived, or removed."
+      ],
+      "depends_on": [
+        "CLEAN-001",
+        "CLEAN-003",
+        "CLEAN-006",
+        "CLEAN-008",
+        "CLEAN-013"
+      ]
+    },
+    {
+      "id": "CLEAN-019",
+      "status": "todo",
+      "phase": 5,
+      "goal": "separate_research_notes_from_product_docs",
+      "actions": [
+        "Review each TRAVIS implementation note for scientific information still needed by supported contracts.",
+        "Move retained source research into a clearly marked research or archive location.",
+        "Remove research notes that no longer provide unique value.",
+        "Do not present TRAVIS behavior as current Dyana behavior."
+      ],
+      "acceptance": [
+        "Research notes are explicitly non-authoritative.",
+        "Current behavior is documented independently of source archaeology.",
+        "No product reference requires reading TRAVIS notes."
+      ],
+      "depends_on": [
+        "CLEAN-013",
+        "CLEAN-018"
+      ]
+    },
+    {
+      "id": "CLEAN-020",
+      "status": "todo",
+      "phase": 6,
+      "goal": "harden_packaging_and_ci",
+      "actions": [
+        "Add CI for compilation, tests, linting, package build, and installed CLI smoke testing.",
+        "Choose and document one test runner.",
+        "Align declared dependencies with the supported path.",
+        "Move generic top-level packages under a dyana namespace if the packaging audit confirms collision risk.",
+        "Keep legacy source available without making it part of supported runtime guarantees."
+      ],
+      "completed_actions": [
+        "Restored setup.cfg as the sole package metadata source and kept setup.py for Ubuntu 22.04 tooling. Verified local installation and CLI help on Windows/Python 3.12."
+      ],
+      "acceptance": [
+        "A clean checkout can build, install, and run Dyana in CI.",
+        "CI runs the accepted test and lint commands.",
+        "Package contents match the supported product surface."
+      ],
+      "depends_on": [
+        "CLEAN-002",
+        "CLEAN-011",
+        "CLEAN-014",
+        "CLEAN-018"
+      ]
+    }
+  ],
+  "recovered_document_backlog": [
+    {
+      "id": "DOCBACK-001",
+      "status": "todo",
+      "disposition": "covered_by_cleanup",
+      "source": "docs/analysis_config_lifecycle.md",
+      "items": [
+        "Phase out CONFIG_SCHEMA.",
+        "Keep interactive and programmatic setup converged at configure(config).",
+        "Resolve label selections once and reuse local indices."
+      ],
+      "cleanup_links": [
+        "CLEAN-003",
+        "CLEAN-005"
+      ]
+    },
+    {
+      "id": "DOCBACK-002",
+      "status": "todo",
+      "disposition": "review_during_scientific_contracts",
+      "source": "docs/implementation_checklist.md",
+      "topic": "scientific_validation",
+      "items": [
+        "Add trusted end-to-end regressions for TOP, Q6/qbar6/Q6, and LSI.",
+        "Audit RDF same-compound normalization and self-pair exclusion.",
+        "Audit ADF normalization and inverse-sine behavior near 0 and 180 degrees.",
+        "Recheck the tetrahedral S definition.",
+        "Document density normalization.",
+        "Add concise scientific definitions for every supported analysis."
+      ],
+      "cleanup_links": [
+        "CLEAN-013",
+        "CLEAN-014"
+      ]
+    },
+    {
+      "id": "DOCBACK-003",
+      "status": "todo",
+      "disposition": "review_during_failure_cleanup",
+      "source": "docs/implementation_checklist.md",
+      "topic": "runtime_and_input_failures",
+      "items": [
+        "Handle empty and one-frame trajectories where meaningful.",
+        "Handle zero matching selections and invalid or zero box dimensions.",
+        "Clarify invalid compound, label, and topology failures.",
+        "Recheck disappearing selected compounds in dynamic topology mode.",
+        "Recheck dynamic label stability.",
+        "Decide stop-versus-warning behavior."
+      ],
+      "cleanup_links": [
+        "CLEAN-017"
+      ]
+    },
+    {
+      "id": "DOCBACK-004",
+      "status": "todo",
+      "disposition": "defer_until_after_cleanup_unless_required",
+      "source": "docs/implementation_checklist.md",
+      "topic": "topology_extensions",
+      "items": [
+        "Add virtual sites for center of geometry, center of mass, ring centers, and user-defined atom subsets.",
+        "Rename excluded elements to non-bonding or bond-excluded elements.",
+        "Allow session-level modification of non-bonding elements.",
+        "Allow session-level complete exclusion of elements.",
+        "Add tests for ions, non-bonding elements, and molecules crossing periodic boundaries.",
+        "Warn on unknown elements or missing radii.",
+        "Validate compound-type member isomorphism.",
+        "Revisit index-based compound selection only if real workflows require it."
+      ],
+      "cleanup_links": [
+        "CLEAN-013",
+        "CLEAN-017"
+      ]
+    },
+    {
+      "id": "DOCBACK-005",
+      "status": "todo",
+      "disposition": "review_during_io_cleanup",
+      "source": "docs/implementation_checklist.md",
+      "topic": "trajectory_io",
+      "items": [
+        "Improve missing LAMMPS column errors.",
+        "Handle LAMMPS nonzero box origins consistently.",
+        "Record the selected coordinate convention.",
+        "Document and enforce the orthorhombic-box limitation.",
+        "Decide whether unwrapped coordinates are required.",
+        "Do not introduce a frame object or iterable reader without a demonstrated simplification."
+      ],
+      "cleanup_links": [
+        "CLEAN-017"
+      ]
+    },
+    {
+      "id": "DOCBACK-006",
+      "status": "todo",
+      "disposition": "review_during_output_cleanup",
+      "source": "docs/implementation_checklist.md",
+      "topic": "output_identity_and_metadata",
+      "items": [
+        "Prevent output collisions for compound types with equal formulas.",
+        "Decide how filenames expose unique and display identities.",
+        "Decide whether complete run metadata is useful; reject partial metadata.",
+        "Decide whether resolved-config artifacts are useful.",
+        "Add runtime version metadata only for a demonstrated need."
+      ],
+      "cleanup_links": [
+        "CLEAN-008",
+        "CLEAN-009",
+        "CLEAN-011"
+      ]
+    },
+    {
+      "id": "DOCBACK-007",
+      "status": "todo",
+      "disposition": "defer_optional_features",
+      "source": "docs/implementation_checklist.md",
+      "topic": "console_and_logging",
+      "items": [
+        "Decide whether module loggers add value beyond the shared console.",
+        "Decide whether quiet or verbose modes are useful.",
+        "Reduce test-time console chatter.",
+        "Keep prompts separate from diagnostics."
+      ],
+      "cleanup_links": [
+        "CLEAN-007",
+        "CLEAN-014"
+      ]
+    },
+    {
+      "id": "DOCBACK-008",
+      "status": "todo",
+      "disposition": "covered_by_cleanup",
+      "source": "docs/implementation_checklist.md",
+      "topic": "packaging_and_architecture",
+      "items": [
+        "Add CI compile, test, build, and install checks.",
+        "Choose unittest or pytest.",
+        "Align dependencies with supported code.",
+        "Move optional imports away from mandatory supported imports where useful.",
+        "Consider a package namespace or src layout only if packaging hygiene requires it.",
+        "Avoid from_config helpers, result dataclasses, and common frame abstractions without demonstrated reuse."
+      ],
+      "cleanup_links": [
+        "CLEAN-020"
+      ]
+    },
+    {
+      "id": "DOCBACK-009",
+      "status": "todo",
+      "disposition": "review_during_cdf_contract",
+      "source": "docs/cdf_design_contract.md",
+      "topic": "cdf_deferred_features",
+      "items": [
+        "Decide whether observation-combination masks are needed.",
+        "Consider additional channel families such as dihedral and neighbor-count channels.",
+        "Consider bilinear or trilinear deposition only after validating current histogram semantics.",
+        "Document current CDF normalization explicitly.",
+        "Keep grouped observed-context semantics if confirmed by the scientific audit."
+      ],
+      "cleanup_links": [
+        "CLEAN-004",
+        "CLEAN-013",
+        "CLEAN-018"
+      ]
+    },
+    {
+      "id": "DOCBACK-010",
+      "status": "todo",
+      "disposition": "recovered_from_removed_cdf_checklist",
+      "source": "docs/cdf_implementation_checklist.md",
+      "topic": "cdf_unfinished_validation",
+      "items": [
+        "Verify same-molecule and self-distance exclusions.",
+        "Verify angle shared-atom and vector-cutoff ordering.",
+        "Add a dynamic-topology CDF regression if dynamic topology remains supported.",
+        "Validate and document distance-distance, distance-angle, and angle-angle normalization.",
+        "Add a trusted end-to-end CDF regression after output stabilization.",
+        "Benchmark tuple generation and repeated geometry searches.",
+        "Review object-heavy matching in the CDF hot path."
+      ],
+      "cleanup_links": [
+        "CLEAN-013",
+        "CLEAN-014",
+        "CLEAN-016"
+      ]
+    },
+    {
+      "id": "DOCBACK-011",
+      "status": "rejected",
+      "disposition": "superseded_by_schema_removal",
+      "source": "docs/cdf_implementation_checklist.md",
+      "topic": "schema_extensions",
+      "items": [
+        "Add schema derived-default factories.",
+        "Add additional schema prompt regressions.",
+        "Expand schema expressiveness for future channels."
+      ],
+      "cleanup_links": [
+        "CLEAN-003"
+      ]
+    },
+    {
+      "id": "DOCBACK-012",
+      "status": "deferred",
+      "disposition": "feature_review_after_cleanup",
+      "source": "docs/cdf_implementation_checklist.md",
+      "topic": "cdf_feature_extensions",
+      "items": [
+        "3D CDF.",
+        "Pairwise projections from 3D CDF.",
+        "Derived correlation outputs.",
+        "DADF-like dihedral channels.",
+        "Neighbor-count-like channels."
+      ],
+      "cleanup_links": []
+    },
+    {
+      "id": "DOCBACK-013",
+      "status": "deferred",
+      "disposition": "research_source_only_not_dyana_commitment",
+      "source": "docs/travis_2d_sdf_implementation_notes.md",
+      "topic": "travis_2d_sdf_optional_behavior",
+      "items": [
+        "Relative-to-uniform density output.",
+        "Smoothing, clipping, inversion, and optional reference overlays.",
+        "Alternative plotting and notebook outputs."
+      ],
+      "cleanup_links": [
+        "CLEAN-019"
+      ]
+    },
+    {
+      "id": "DOCBACK-014",
+      "status": "deferred",
+      "disposition": "research_source_only_not_dyana_commitment",
+      "source": "docs/travis_3d_sdf_implementation_notes.md",
+      "topic": "travis_3d_sdf_optional_behavior",
+      "items": [
+        "SDF smoothing grades and clipping.",
+        "Inverted fields.",
+        "Voxel-value histograms.",
+        "Scalar maps for coloring SDF surfaces."
+      ],
+      "cleanup_links": [
+        "CLEAN-019"
+      ]
+    },
+    {
+      "id": "DOCBACK-015",
+      "status": "deferred",
+      "disposition": "research_source_only_not_dyana_commitment",
+      "source": "docs/travis_psdf_implementation_notes.md",
+      "topic": "travis_psdf_optional_behavior",
+      "items": [
+        "Additional mirror symmetries.",
+        "Final-map histograms.",
+        "Volumetric revolution SDF output."
+      ],
+      "cleanup_links": [
+        "CLEAN-019"
+      ]
+    },
+    {
+      "id": "DOCBACK-016",
+      "status": "deferred",
+      "disposition": "research_source_only_not_dyana_commitment",
+      "source": "docs/travis_cdf_implementation_notes.md",
+      "topic": "travis_cdf_optional_behavior",
+      "items": [
+        "3D channels and projections.",
+        "Observation-combination filters.",
+        "Mirror symmetrization.",
+        "Normalized derived views."
+      ],
+      "cleanup_links": [
+        "CLEAN-019"
+      ]
+    },
+    {
+      "id": "DOCBACK-017",
+      "status": "deferred",
+      "disposition": "research_source_only_not_dyana_commitment",
+      "source": "docs/travis_hbond_implementation_notes.md",
+      "topic": "travis_hbond_reference_behavior",
+      "items": [
+        "Retain the source derivation only if needed to validate current hysteresis, correlation normalization, and kinetic fitting.",
+        "Do not adopt unreachable or contradictory TRAVIS setup branches."
+      ],
+      "cleanup_links": [
+        "CLEAN-013",
+        "CLEAN-019"
+      ]
+    }
+  ],
+  "document_inventory": [
+    {
+      "path": "README.md",
+      "status": "untrusted_pending_review",
+      "target": "revise"
+    },
+    {
+      "path": "docs/analysis_config_lifecycle.md",
+      "status": "untrusted_pending_review",
+      "target": "validate_after_lifecycle_cleanup"
+    },
+    {
+      "path": "docs/cdf_design_contract.md",
+      "status": "untrusted_pending_review",
+      "target": "convert_to_current_scientific_reference"
+    },
+    {
+      "path": "docs/cdf_implementation_checklist.md",
+      "status": "removed",
+      "target": "backlog_recovered_in_cleanup_checklist"
+    },
+    {
+      "path": "docs/documentation_comment_policy.md",
+      "status": "untrusted_pending_review",
+      "target": "revise_or_reinstate"
+    },
+    {
+      "path": "docs/hbond_analysis.md",
+      "status": "current_reference",
+      "target": "retain"
+    },
+    {
+      "path": "docs/implementation_checklist.md",
+      "status": "removed",
+      "target": "backlog_recovered_in_cleanup_checklist"
+    },
+    {
+      "path": "docs/interactive_console_output.md",
+      "status": "untrusted_pending_review",
+      "target": "revise_after_ux_cleanup"
+    },
+    {
+      "path": "docs/output_table_format.md",
+      "status": "untrusted_pending_review",
+      "target": "replace_after_csv_migration"
+    },
+    {
+      "path": "docs/runtime_topology_model.md",
+      "status": "untrusted_pending_review",
+      "target": "validate_and_reinstate"
+    },
+    {
+      "path": "docs/sdf_analysis.md",
+      "status": "current_reference",
+      "target": "retain"
+    },
+    {
+      "path": "docs/travis_2d_sdf_implementation_notes.md",
+      "status": "untrusted_research_source",
+      "target": "archive_or_remove"
+    },
+    {
+      "path": "docs/travis_3d_sdf_implementation_notes.md",
+      "status": "untrusted_research_source",
+      "target": "archive_or_remove"
+    },
+    {
+      "path": "docs/travis_cdf_implementation_notes.md",
+      "status": "untrusted_research_source",
+      "target": "archive_or_remove"
+    },
+    {
+      "path": "docs/travis_hbond_implementation_notes.md",
+      "status": "untrusted_research_source",
+      "target": "archive_or_remove"
+    },
+    {
+      "path": "docs/travis_psdf_implementation_notes.md",
+      "status": "untrusted_research_source",
+      "target": "archive_or_remove"
+    }
+  ]
+}

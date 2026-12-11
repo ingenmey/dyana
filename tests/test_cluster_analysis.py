@@ -1,203 +1,110 @@
-import importlib.util
-import os
+import io
 import tempfile
 import unittest
 from pathlib import Path
 
 import numpy as np
 
+from analyses.cluster_analysis import ClusterAnalysis, ClusterCompoundSpec, ClusterConfig, ClusterCutoffSpec
 from core.topology import CompoundType, CompoundTypeRegistry, TopologyFrame
-from framework.config_schema import FrameLoopConfig
-from io_support.input_providers import FileInputProvider, NullInputProvider
-
-if importlib.util.find_spec("scipy") is None or importlib.util.find_spec("networkx") is None:
-    ClusterAnalysis = None
-    ClusterCompoundSpec = None
-    ClusterConfig = None
-    ClusterCutoffSpec = None
-else:
-    from analyses.cluster_analysis import ClusterAnalysis, ClusterCompoundSpec, ClusterConfig, ClusterCutoffSpec
+from io_support.console import console
+from io_support.output_writer import configure_output, restore_output
 
 
 class DummyTrajectory:
     def __init__(self):
-        self.box_size = np.array([10.0, 10.0, 10.0], dtype=float)
-        self.coords = np.array(
-            [
-                [0.0, 0.0, 0.0],   # Na molecule 0
-                [5.0, 0.0, 0.0],   # Na molecule 1
-                [0.9, 0.0, 0.0],   # Cl molecule 0
-                [5.9, 0.0, 0.0],   # Cl molecule 1
-            ],
-            dtype=float,
-        )
-
+        self.box_size = np.array([10.0, 10.0, 10.0])
+        self.coords = np.array([
+            [0.2, 0.0, 0.0],
+            [5.0, 0.0, 0.0],
+            [9.5, 0.0, 0.0],
+            [5.9, 0.0, 0.0],
+        ])
         na_type = CompoundType(
-            type_id=0,
-            key=("Na", (), "na"),
-            formula="Na",
-            canonical_labels=("Na1",),
-            label_to_local_index={"Na1": 0},
-            local_bonds=(),
-            local_elements=("Na",),
-            atomic_masses=(22.99,),
+            0, ("Na", (), "na"), "Na", ("Na1",), {"Na1": 0}, (), ("Na",), (22.99,),
         )
         cl_type = CompoundType(
-            type_id=1,
-            key=("Cl", (), "cl"),
-            formula="Cl",
-            canonical_labels=("Cl1",),
-            label_to_local_index={"Cl1": 0},
-            local_bonds=(),
-            local_elements=("Cl",),
-            atomic_masses=(35.45,),
+            1, ("Cl", (), "cl"), "Cl", ("Cl1",), {"Cl1": 0}, (), ("Cl",), (35.45,),
         )
-        self.topology_registry = CompoundTypeRegistry([na_type, cl_type])
         self.topology_frame = TopologyFrame(
-            registry=self.topology_registry,
-            molecule_atom_ids_by_key={
-                ("Na", (), "na"): np.array([[0], [1]], dtype=np.int32),
-                ("Cl", (), "cl"): np.array([[2], [3]], dtype=np.int32),
+            CompoundTypeRegistry([na_type, cl_type]),
+            {
+                na_type.key: np.array([[0], [1]], dtype=np.int32),
+                cl_type.key: np.array([[2], [3]], dtype=np.int32),
             },
-            atom_to_type_id=np.array([0, 0, 1, 1], dtype=np.int32),
-            atom_to_molecule_index=np.array([0, 1, 0, 1], dtype=np.int32),
-            atom_to_local_index=np.array([0, 0, 0, 0], dtype=np.int32),
+            np.array([0, 0, 1, 1], dtype=np.int32),
+            np.array([0, 1, 0, 1], dtype=np.int32),
+            np.zeros(4, dtype=np.int32),
         )
 
     def read_frame(self):
         raise ValueError("End of trajectory")
 
 
-@unittest.skipIf(ClusterConfig is None, "scipy or networkx is not installed")
 class ClusterAnalysisTests(unittest.TestCase):
-    def build_config(self, **overrides):
-        config = ClusterConfig(
+    def setUp(self):
+        state = console.capture_state()
+        self.addCleanup(console.restore_state, state)
+        console.configure(stream=io.StringIO(), log_path=None, use_color=False)
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        previous = configure_output(self.tmp.name, force_overwrite=True)
+        self.addCleanup(restore_output, previous)
+
+    def config(self, **overrides):
+        values = dict(
             selected_compounds=[
-                ClusterCompoundSpec(compound_index=0, labels=["Na"]),
-                ClusterCompoundSpec(compound_index=1, labels=["Cl"]),
+                ClusterCompoundSpec(0, ["Na"]),
+                ClusterCompoundSpec(1, ["Cl"]),
             ],
-            cutoffs=[
-                ClusterCutoffSpec(
-                    left_compound_index=0,
-                    left_label="Na",
-                    right_compound_index=1,
-                    right_label="Cl",
-                    cutoff=1.5,
-                )
-            ],
+            cutoffs=[ClusterCutoffSpec(0, "Na", 1, "Cl", 1.5)],
             hash_graphs=False,
-            graph_format=None,
-            save_xyz=False,
-            save_whole_molecules=False,
             compute_cacf=False,
-            corr_depth=100,
             compute_errors=True,
         )
-        values = vars(config).copy()
         values.update(overrides)
         return ClusterConfig(**values)
 
-    def test_cluster_config_validates_inputs(self):
-        self.build_config()
-
+    def test_config_validation(self):
+        with self.assertRaises(ValueError):
+            ClusterConfig(selected_compounds=[], cutoffs=[])
         with self.assertRaises(ValueError):
             ClusterConfig(
-                selected_compounds=[],
+                selected_compounds=[ClusterCompoundSpec(0, ["Na"]), ClusterCompoundSpec(1, ["Cl"])],
                 cutoffs=[],
             )
-
         with self.assertRaises(ValueError):
-            ClusterConfig(
-                selected_compounds=[
-                    ClusterCompoundSpec(compound_index=0, labels=["Na"]),
-                    ClusterCompoundSpec(compound_index=1, labels=["Cl"]),
-                ],
-                cutoffs=[],
-            )
+            self.config(save_whole_molecules=True)
 
-    def test_prompt_config_builds_supported_cluster_config(self):
-        provider = FileInputProvider(
-            lines=["Na", "Cl", "1.5", "y", "n", "n", "n", "y"],
-            fallback=NullInputProvider(),
-        )
-        analysis = ClusterAnalysis(DummyTrajectory(), input_provider=provider)
-
-        config = analysis.prompt_config()
-
-        self.assertEqual(
-            config,
-            ClusterConfig(
-                selected_compounds=[
-                    ClusterCompoundSpec(compound_index=0, labels=["Na"]),
-                    ClusterCompoundSpec(compound_index=1, labels=["Cl"]),
-                ],
-                cutoffs=[
-                    ClusterCutoffSpec(
-                        left_compound_index=0,
-                        left_label="Na",
-                        right_compound_index=1,
-                        right_label="Cl",
-                        cutoff=1.5,
-                    )
-                ],
-                hash_graphs=True,
-                graph_format=None,
-                save_xyz=False,
-                save_whole_molecules=False,
-                compute_cacf=False,
-                corr_depth=100,
-                compute_errors=True,
-            ),
-        )
-
-    def test_configure_and_process_frame_count_clusters(self):
+    def test_periodic_clusters_and_population_outputs(self):
         analysis = ClusterAnalysis(DummyTrajectory())
-        analysis.configure(self.build_config())
-
-        analysis.process_frame()
-
-        self.assertEqual(analysis.cluster_histogram[("1-Na-1_2-Cl-1", 0)], 2)
-        self.assertEqual(analysis.frame_cluster_counts[("1-Na-1_2-Cl-1", 0)], [2])
-
-    def test_postprocess_writes_supported_outputs(self):
-        analysis = ClusterAnalysis(DummyTrajectory())
-        analysis.configure(self.build_config())
+        analysis.configure(self.config())
         analysis.process_frame()
         analysis.processed_frames = 1
+        analysis.postprocess()
 
-        with tempfile.TemporaryDirectory() as tmp:
-            cwd = os.getcwd()
-            try:
-                os.chdir(tmp)
-                analysis.postprocess()
-                occurrences = Path("cluster_occurrences.dat")
-                populations = Path("cluster_populations.dat")
-                size = Path("cluster_size.dat")
-                self.assertTrue(occurrences.exists())
-                self.assertTrue(populations.exists())
-                self.assertTrue(size.exists())
-                text = occurrences.read_text(encoding="utf-8")
-            finally:
-                os.chdir(cwd)
+        occurrences = np.loadtxt(Path(self.tmp.name) / "cluster_occurrences.csv", dtype=str, ndmin=2, delimiter=";")
+        populations = np.loadtxt(Path(self.tmp.name) / "cluster_populations.csv", dtype=str, ndmin=2, delimiter=";")
+        sizes = np.loadtxt(Path(self.tmp.name) / "cluster_size.csv", ndmin=2, delimiter=";")
+        self.assertEqual(occurrences[0, 0].strip(), "1-Na-1_2-Cl-1")
+        np.testing.assert_allclose(occurrences[0, 1:-1].astype(float), [2, 0, 2, 0])
+        self.assertEqual(populations[0, 0].strip(), "1-Na-1_2-Cl-1")
+        np.testing.assert_allclose(populations[0, 1:-1].astype(float), [0, 1, 0, 1, 0])
+        np.testing.assert_allclose(sizes, [[1, 1, 0, 1, 0]])
 
-        self.assertIn("1-Na-1_2-Cl-1", text)
-        self.assertIn("GraphID", text)
+    def test_cluster_autocorrelation_tracks_persistent_instances(self):
+        trajectory = DummyTrajectory()
+        analysis = ClusterAnalysis(trajectory)
+        analysis.configure(self.config(compute_cacf=True, corr_depth=2))
+        analysis.process_frame()
+        analysis.processed_frames += 1
+        trajectory.coords[2, 0] = 3.0
+        analysis.process_frame()
+        analysis.processed_frames += 1
+        analysis.postprocess()
 
-    def test_run_uses_programmatic_configuration_without_prompting(self):
-        analysis = ClusterAnalysis(DummyTrajectory(), input_provider=NullInputProvider())
-        analysis.configure(self.build_config())
-        analysis.configure_frame_loop(FrameLoopConfig(start_frame=1, nframes=1, frame_stride=1, update_compounds=False))
-
-        with tempfile.TemporaryDirectory() as tmp:
-            cwd = os.getcwd()
-            try:
-                os.chdir(tmp)
-                analysis.run()
-                self.assertTrue(Path("cluster_occurrences.dat").exists())
-                self.assertTrue(Path("cluster_populations.dat").exists())
-                self.assertTrue(Path("cluster_size.dat").exists())
-            finally:
-                os.chdir(cwd)
+        data = np.loadtxt(Path(self.tmp.name) / "cluster_cacf_c0001.csv", delimiter=";")
+        np.testing.assert_allclose(data, [[0, 1], [1, 2 / 3]], atol=1e-6)
 
 
 if __name__ == "__main__":

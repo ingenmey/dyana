@@ -2,24 +2,15 @@ from __future__ import annotations
 
 from collections import defaultdict
 from dataclasses import dataclass
-from functools import partial
+from math import comb
 
 import numpy as np
 from scipy.spatial import cKDTree
 
 from analyses.common.base_analysis import BaseAnalysis
-from framework.analysis_params import (
-    AtomLabelsParam,
-    BoolParam,
-    ChoiceParam,
-    CompoundParam,
-    FloatParam,
-    ForEach,
-    Group,
-    IntParam,
-)
+from analyses.common.histogram import HistogramND
 from io_support.console import console
-from io_support.output_writer import build_output_filename, format_selection_group, write_table
+from io_support.output_writer import selection_name, write_histogram_1d, write_table
 
 
 @dataclass(frozen=True)
@@ -43,8 +34,13 @@ class IDCFConfig:
     acceptor_identity: str = "molecule"
     bond_cutoff: float | None = None
     use_continuous: bool = False
+    apply_correction: bool = True
     corr_depth: int = 100
     frame_time_fs: float = 1.0
+    write_lifetime_histogram: bool = False
+    lifetime_max_ps: float | None = None
+    lifetime_bin_count: int = 100
+    lifetime_gap_ps: float = 0.0
 
     def __post_init__(self):
         object.__setattr__(self, "proton_sites", _normalize_sites("proton_sites", self.proton_sites))
@@ -57,15 +53,12 @@ class IDCFConfig:
             raise ValueError("corr_depth must be >= 1.")
         if self.frame_time_fs <= 0:
             raise ValueError("frame_time_fs must be positive.")
-
-
-def _build_sites(role: str, compound_indices, sites):
-    if not compound_indices:
-        raise ValueError(f"{role} compound selection must not be empty.")
-    sites = _normalize_sites(f"{role}_sites", sites)
-    if {int(index) for index in compound_indices} != {site.compound_index for site in sites}:
-        raise ValueError(f"{role} sites do not match the chosen {role} compound indices.")
-    return sites
+        if self.lifetime_max_ps is not None and self.lifetime_max_ps <= 0:
+            raise ValueError("lifetime_max_ps must be positive when set.")
+        if self.lifetime_bin_count < 1:
+            raise ValueError("lifetime_bin_count must be >= 1.")
+        if self.lifetime_gap_ps < 0:
+            raise ValueError("lifetime_gap_ps must be >= 0.")
 
 
 def _normalize_sites(name: str, sites: list[IDCFCompoundSelection]) -> list[IDCFCompoundSelection]:
@@ -77,131 +70,110 @@ def _normalize_sites(name: str, sites: list[IDCFCompoundSelection]) -> list[IDCF
     return list(sites)
 
 
-def _state_description(state: int) -> str:
-    if state == 0:
-        return "acceptor context with 0 selected protons bound (unprotonated)"
-    if state == 1:
-        return "acceptor context with 1 selected proton bound"
-    return f"acceptor context with {state} selected protons bound"
+def _interval_correlation(intervals, max_tau: int, continuous: bool) -> np.ndarray:
+    correlation = np.zeros(max_tau, dtype=np.float64)
+    for index, (start, end) in enumerate(intervals):
+        length = end - start
+        local_max = min(max_tau, length)
+        correlation[:local_max] += length - np.arange(local_max)
+        if continuous:
+            continue
 
-
-def _compute_idcf(interval_groups, origin_counts, total_frames: int, max_tau: int, use_continuous: bool) -> np.ndarray:
-    idcf = np.zeros(max_tau, dtype=np.float64)
-
-    if use_continuous:
-        for intervals in interval_groups:
-            for start, end in intervals:
-                length = end - start
-                if length > 0:
-                    local_max = min(max_tau, length)
-                    idcf[:local_max] += length - np.arange(local_max, dtype=np.float64)
-    else:
-        for intervals in interval_groups:
-            occupancy = np.zeros(total_frames, dtype=np.float64)
-            for start, end in intervals:
-                occupancy[start:end] = 1.0
-            idcf += np.correlate(
-                occupancy,
-                occupancy,
-                mode="full",
-            )[total_frames - 1:total_frames - 1 + max_tau]
-
-    valid = origin_counts > 0
-    idcf[valid] /= origin_counts[valid]
-    idcf[~valid] = 0.0
-    return idcf
+        for later_index in range(index + 1, len(intervals)):
+            later_start, later_end = intervals[later_index]
+            first_lag = later_start - end + 1
+            if first_lag >= max_tau:
+                break
+            stop = min(max_tau, later_end - start)
+            first_lag = max(0, first_lag)
+            if first_lag >= stop:
+                continue
+            lags = np.arange(first_lag, stop)
+            correlation[first_lag:stop] += (
+                np.minimum(end, later_end - lags)
+                - np.maximum(start, later_start - lags)
+            )
+    return correlation
 
 
 class IDCFAnalysis(BaseAnalysis):
     """Identity autocorrelation of acceptor contexts."""
 
-    CONFIG_CLASS = IDCFConfig
-    CONFIG_SCHEMA = [
-        Group(
-            name="proton_sites",
-            config_class=partial(_build_sites, "proton"),
-            steps=[
-                CompoundParam(
-                    name="compound_indices",
-                    role="proton",
-                    multi=True,
-                    prompt="Choose the compounds with transferable protons (comma-separated numbers): ",
-                ),
-                ForEach(
-                    source="compound_indices",
-                    item_name="compound_index",
-                    steps=[
-                        AtomLabelsParam(
-                            name="labels",
-                            role="proton",
-                            compound="compound_index",
-                        ),
-                    ],
-                    collect_as="sites",
-                    collect_mode="list",
-                    config_class=IDCFCompoundSelection,
-                    include_item_as="compound_index",
-                ),
-            ],
-        ),
-        Group(
-            name="acceptor_sites",
-            config_class=partial(_build_sites, "acceptor"),
-            steps=[
-                CompoundParam(
-                    name="compound_indices",
-                    role="acceptor",
-                    multi=True,
-                    prompt="Choose the compounds that may accept protons (comma-separated numbers): ",
-                ),
-                ForEach(
-                    source="compound_indices",
-                    item_name="compound_index",
-                    steps=[
-                        AtomLabelsParam(
-                            name="labels",
-                            role="acceptor",
-                            compound="compound_index",
-                        ),
-                    ],
-                    collect_as="sites",
-                    collect_mode="list",
-                    config_class=IDCFCompoundSelection,
-                    include_item_as="compound_index",
-                ),
-            ],
-        ),
-        ChoiceParam(
-            name="acceptor_identity",
-            prompt="Track acceptor identities by molecule or by individual site?",
-            choices=["molecule", "site"],
-            default="molecule",
-        ),
-        FloatParam(
-            name="bond_cutoff",
-            prompt="Enter maximum proton-acceptor bond distance (Angstrom), or leave blank for no cutoff: ",
-            default=None,
-            allow_none=True,
-            minval=1e-12,
-        ),
-        BoolParam(
-            name="use_continuous",
-            prompt="Use the continuous autocorrelation function?",
-            default=False,
-        ),
-        IntParam(
-            name="corr_depth",
-            prompt="Enter the maximum correlation depth (frames): ",
-            default=100,
-            minval=1,
-        ),
-        FloatParam(
-            name="frame_time_fs",
-            prompt="Enter the time per frame (fs): ",
-            default=1.0,
-            minval=1e-12,
-        ),
-    ]
+    def prompt_config(self, provider=None):
+        provider = self.get_input_provider(provider)
+        proton_sites = [
+            IDCFCompoundSelection(
+                index, self.atom_selection(role="proton", compound=compound, provider=provider)
+            )
+            for index, compound in self.compound_selection(
+                role="proton",
+                multi=True,
+                prompt_text="Choose the compounds with transferable protons (comma-separated numbers): ",
+                provider=provider,
+            )
+        ]
+        acceptor_sites = [
+            IDCFCompoundSelection(
+                index, self.atom_selection(role="acceptor", compound=compound, provider=provider)
+            )
+            for index, compound in self.compound_selection(
+                role="acceptor",
+                multi=True,
+                prompt_text="Choose the compounds that may accept protons (comma-separated numbers): ",
+                provider=provider,
+            )
+        ]
+        acceptor_identity = provider.ask_choice(
+            "Track acceptor identities by molecule or by individual site?", ["molecule", "site"], "molecule"
+        )
+
+        bond_cutoff = provider.ask_float(
+            "Maximum proton-acceptor bond distance (Angstrom; 0 disables the cutoff):",
+            0.0,
+            display_default="none",
+            minval=0.0,
+        ) or None
+
+        use_continuous = provider.ask_bool("Use the continuous autocorrelation function?", False)
+        apply_correction = False
+        if not use_continuous:
+            apply_correction = provider.ask_bool("Apply the equilibrium correction?", True)
+        corr_depth = provider.ask_int("Enter the maximum correlation depth (frames): ", 100, minval=1)
+        frame_time_fs = provider.ask_float(
+            "Time between input trajectory frames (fs), before stride:", 1.0, minval=1e-12
+        )
+        write_lifetime_histogram = provider.ask_bool("Calculate an identity lifetime histogram?", False)
+        lifetime_max_ps = None
+        lifetime_bin_count = 100
+        lifetime_gap_ps = 0.0
+        if write_lifetime_histogram:
+            lifetime_max_ps = provider.ask_float(
+                "Maximum histogram lifetime (ps; 0 uses the correlation depth):",
+                0.0,
+                display_default="correlation depth",
+                minval=0.0,
+            ) or None
+            lifetime_bin_count = provider.ask_int("Enter the number of histogram bins: ", 100, minval=1)
+            lifetime_gap_ps = provider.ask_float(
+                "Merge identity windows separated by at most this time (ps):",
+                0.0,
+                minval=0.0,
+            )
+
+        return IDCFConfig(
+            proton_sites=proton_sites,
+            acceptor_sites=acceptor_sites,
+            acceptor_identity=acceptor_identity,
+            bond_cutoff=bond_cutoff,
+            use_continuous=use_continuous,
+            apply_correction=apply_correction,
+            corr_depth=corr_depth,
+            frame_time_fs=frame_time_fs,
+            write_lifetime_histogram=write_lifetime_histogram,
+            lifetime_max_ps=lifetime_max_ps,
+            lifetime_bin_count=lifetime_bin_count,
+            lifetime_gap_ps=lifetime_gap_ps,
+        )
 
     def setup(self):
         console.info(
@@ -213,11 +185,10 @@ class IDCFAnalysis(BaseAnalysis):
     def configure(self, config: IDCFConfig):
         self.bind_config(config)
         self.allow_compound_update = False
-        self.track_mode_label = self.acceptor_identity
 
         topology_frame = self.traj.topology_frame
-        self.proton_specs, self.proton_selection_entries = self._resolve_named_sites(self.proton_sites, topology_frame)
-        self.acceptor_specs, self.acceptor_selection_entries = self._resolve_named_sites(
+        self.proton_specs = self._resolve_named_sites(self.proton_sites, topology_frame)
+        self.acceptor_specs = self._resolve_named_sites(
             self.acceptor_sites,
             topology_frame,
         )
@@ -230,7 +201,6 @@ class IDCFAnalysis(BaseAnalysis):
 
         self.open_intervals = {}
         self.identity_intervals = defaultdict(list)
-        self.frame_state_counts = []
         self.mark_configured()
 
     def _resolve_named_sites(self, sites, topology_frame):
@@ -241,7 +211,6 @@ class IDCFAnalysis(BaseAnalysis):
         }
 
         runtime_specs = []
-        selection_entries = []
         for site in sites:
             compound_type, key = resolved[site.compound_index]
             local_indices = tuple(topology_frame.resolve_selection(compound_type, site.labels).local_indices)
@@ -250,8 +219,7 @@ class IDCFAnalysis(BaseAnalysis):
                     f"No atoms matched labels {site.labels} in compound type {compound_type.formula}."
                 )
             runtime_specs.append((key, local_indices))
-            selection_entries.append((site.labels, compound_type.formula))
-        return tuple(runtime_specs), selection_entries
+        return tuple(runtime_specs)
 
     def rebuild_runtime_state(self):
         topology_frame = self.traj.topology_frame
@@ -297,17 +265,10 @@ class IDCFAnalysis(BaseAnalysis):
         )
         self.n_acceptors = int(np.unique(self.acceptor_context_ids).size)
 
-    def post_compound_update(self):
-        return True
-
     def process_frame(self):
         frame_number = self.processed_frames
         frame_entities = self._collect_frame_entities()
         active_entities = set(frame_entities)
-        state_counts = defaultdict(int)
-        for _, proton_ids in frame_entities:
-            state_counts[len(proton_ids)] += 1
-        self.frame_state_counts.append(dict(state_counts))
 
         for entity, start in list(self.open_intervals.items()):
             if entity not in active_entities:
@@ -361,67 +322,145 @@ class IDCFAnalysis(BaseAnalysis):
             return
 
         max_tau = min(self.corr_depth, total_frames)
-        origin_counts_total = np.full(max_tau, self.n_acceptors, dtype=np.float64) * np.arange(
-            total_frames,
-            total_frames - max_tau,
-            -1,
-            dtype=np.float64,
+        frame_time_ps = self.frame_time_fs * self.frame_stride / 1000.0
+        available_origins = np.arange(total_frames, total_frames - max_tau, -1, dtype=np.float64)
+        selection = selection_name(
+            ("a", self.selection_entries({site.compound_index: site.labels for site in self.acceptor_sites})),
+            ("p", self.selection_entries({site.compound_index: site.labels for site in self.proton_sites})),
         )
+
+        state_numerators = defaultdict(lambda: np.zeros(max_tau, dtype=np.float64))
         intervals_by_state = defaultdict(list)
         for entity, intervals in self.identity_intervals.items():
-            intervals_by_state[len(entity[1])].append(intervals)
+            state = len(entity[1])
+            contribution = _interval_correlation(intervals, max_tau, self.use_continuous)
+            state_numerators[state] += contribution
+            intervals_by_state[state].append(intervals)
+
+        summary_numerator = sum(state_numerators.values(), np.zeros(max_tau, dtype=np.float64))
+        summary_raw = summary_numerator / (self.n_acceptors * available_origins)
+        proton_count = int(self.proton_indices.size)
+        state_fractions = {
+            state: state_numerators[state][0] / (self.n_acceptors * total_frames)
+            for state in sorted(state_numerators)
+        }
+        state_raw = {
+            state: state_numerators[state]
+            / (self.n_acceptors * state_fractions[state] * available_origins)
+            for state in state_fractions
+        }
 
         console.info("IDCF state labels:")
         for state in sorted(intervals_by_state):
-            console.key_value(f"n{state}", _state_description(state), indent=2)
-        console.info("Each state-resolved file still correlates exact acceptor-plus-proton-set identities within that state.")
-
-        summary_idcf = _compute_idcf(
-            self.identity_intervals.values(),
-            origin_counts_total,
-            total_frames,
-            max_tau,
-            self.use_continuous,
+            description = f"acceptor context with {state} selected proton{'s' if state != 1 else ''} bound"
+            if state == 0:
+                description += " (unprotonated)"
+            console.key_value(f"n{state}", description, indent=2)
+        console.info(
+            "Each state-resolved file correlates exact acceptor-plus-proton-set identities within that state."
         )
-        summary_filename = build_output_filename(
-            "idcf",
-            [
-                self.track_mode_label,
-                format_selection_group(self.proton_selection_entries),
-                format_selection_group(self.acceptor_selection_entries),
-            ],
+
+        console.key_value("Acceptor identity", self.acceptor_identity)
+        raw_name = "idcf_con" if self.use_continuous else "idcf_int_raw"
+        raw_header = "IDCF" if self.use_continuous else "IDCF_raw"
+        self._write_correlation(raw_name, selection, raw_header, summary_raw, frame_time_ps)
+        for state, values in state_raw.items():
+            self._write_correlation(
+                raw_name,
+                f"n{state}_{selection}",
+                raw_header,
+                values,
+                frame_time_ps,
+            )
+
+        if not self.use_continuous and self.apply_correction:
+            summary_baseline = sum(
+                fraction * fraction / comb(proton_count, state)
+                for state, fraction in state_fractions.items()
+            )
+            console.key_value("Summarized equilibrium baseline", f"{summary_baseline:.8g}")
+            if 1.0 - summary_baseline <= np.finfo(float).eps:
+                console.warn("The summarized corrected IDCF is undefined because its equilibrium variance is zero.")
+                summary_corrected = np.full(max_tau, np.nan)
+            else:
+                summary_corrected = (summary_raw - summary_baseline) / (1.0 - summary_baseline)
+            self._write_correlation(
+                "idcf_int_corr",
+                selection,
+                "IDCF_corrected",
+                summary_corrected,
+                frame_time_ps,
+            )
+
+            for state, raw in state_raw.items():
+                combinations = comb(proton_count, state)
+                baseline = state_fractions[state] / combinations
+                console.key_value(
+                    f"n{state} equilibrium baseline",
+                    f"q={state_fractions[state]:.8g}, combinations={combinations}, B={baseline:.8g}",
+                    indent=2,
+                )
+                if 1.0 - baseline <= np.finfo(float).eps:
+                    console.warn(
+                        f"The corrected IDCF for n={state} is undefined because its equilibrium variance is zero."
+                    )
+                    corrected = np.full(max_tau, np.nan)
+                else:
+                    corrected = (raw - baseline) / (1.0 - baseline)
+                self._write_correlation(
+                    "idcf_int_corr",
+                    f"n{state}_{selection}",
+                    "IDCF_corrected",
+                    corrected,
+                    frame_time_ps,
+                )
+
+        if self.write_lifetime_histogram:
+            lifetime_max_ps = self.lifetime_max_ps or self.corr_depth * frame_time_ps
+            lifetime_edges = np.linspace(0.0, lifetime_max_ps, self.lifetime_bin_count + 1)
+            all_lifetimes = []
+            for state in sorted(intervals_by_state):
+                lifetimes = []
+                for intervals in intervals_by_state[state]:
+                    merged = []
+                    for start, end in intervals:
+                        if merged and (start - merged[-1][1]) * frame_time_ps <= self.lifetime_gap_ps + 1e-12:
+                            merged[-1] = (merged[-1][0], end)
+                        else:
+                            merged.append((start, end))
+                    lifetimes.extend(
+                        (end - start) * frame_time_ps
+                        for start, end in merged
+                        if start > 0 and end < total_frames
+                    )
+                lifetimes_ps = np.asarray(lifetimes, dtype=np.float64)
+                all_lifetimes.extend(lifetimes_ps)
+                in_range = lifetimes_ps[lifetimes_ps <= lifetime_max_ps]
+                overflow = int(lifetimes_ps.size - in_range.size)
+                mean_ps = float(lifetimes_ps.mean()) if lifetimes_ps.size else np.nan
+                lifetime_hist = HistogramND([lifetime_edges.copy()])
+                if in_range.size:
+                    lifetime_hist.add(in_range)
+                lifetime_filename = write_histogram_1d(
+                    f"idcf_hist_n{state}_{selection}.csv", lifetime_hist, headers=["lifetime/ps", "count"]
+                )
+                console.success(f"Saved IDCF lifetime histogram for state n={state} to {lifetime_filename.name}")
+                mean_text = f"{mean_ps:.6g} ps" if lifetimes_ps.size else "n/a"
+                console.key_value(
+                    f"n{state} complete identity windows",
+                    f"{lifetimes_ps.size}; mean={mean_text}; histogram overflow={overflow}",
+                )
+
+            all_lifetimes = np.asarray(all_lifetimes, dtype=np.float64)
+            overall_mean = float(all_lifetimes.mean()) if all_lifetimes.size else np.nan
+            overall_text = f"{overall_mean:.6g} ps" if all_lifetimes.size else "n/a"
+            console.key_value("All complete identity windows", f"{all_lifetimes.size}; mean={overall_text}")
+
+    @staticmethod
+    def _write_correlation(name, selection, header, values, frame_time_ps):
+        filename = write_table(
+            f"{name}_{selection}.csv",
+            headers=["tau/ps", header],
+            data=((tau * frame_time_ps, value) for tau, value in enumerate(values)),
         )
-        summary_rows = [(tau * self.frame_time_fs / 1000.0, value) for tau, value in enumerate(summary_idcf)]
-        write_table(summary_filename, headers=["tau/ps", "IDCF"], data=summary_rows)
-        console.success(f"Saved summarized IDCF results to {summary_filename}")
-
-        for state in sorted(intervals_by_state):
-            state_counts = np.array(
-                [frame_counts.get(state, 0) for frame_counts in self.frame_state_counts],
-                dtype=np.float64,
-            )
-            if state_counts.sum() <= 0:
-                continue
-
-            origin_counts = np.cumsum(state_counts, dtype=np.float64)
-            origin_counts = origin_counts[[total_frames - tau - 1 for tau in range(max_tau)]]
-            idcf = _compute_idcf(
-                intervals_by_state[state],
-                origin_counts,
-                total_frames,
-                max_tau,
-                self.use_continuous,
-            )
-
-            filename = build_output_filename(
-                "idcf",
-                [
-                    self.track_mode_label,
-                    f"n{state}",
-                    format_selection_group(self.proton_selection_entries),
-                    format_selection_group(self.acceptor_selection_entries),
-                ],
-            )
-            rows = [(tau * self.frame_time_fs / 1000.0, value) for tau, value in enumerate(idcf)]
-            write_table(filename, headers=["tau/ps", "IDCF"], data=rows)
-            console.success(f"Saved IDCF results for state n={state} to {filename}")
+        console.success(f"Saved IDCF results to {filename.name}")

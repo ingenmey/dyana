@@ -17,10 +17,9 @@ else:
 
 from analyses.common.base_analysis import BaseAnalysis
 from analyses.common.histogram import HistogramND
-from analyses.common.pair_selectors import PairSelector, PairSelectorSpec, pair_selector_schema
-from framework.analysis_params import BoolParam, CompoundParam, IntParam
+from analyses.common.pair_selectors import PairSelector, PairSelectorSpec, prompt_pair_selector
 from io_support.console import console
-from io_support.output_writer import build_output_filename, format_selection, write_histogram_1d, write_table
+from io_support.output_writer import write_histogram_1d, write_table
 
 
 @dataclass(frozen=True)
@@ -44,34 +43,34 @@ class Q6Config:
 class Q6Analysis(BaseAnalysis):
     """Steinhardt plain local q6, Lechner-Dellago qbar6, and global Q6 analysis."""
 
-    CONFIG_CLASS = Q6Config
-    CONFIG_SCHEMA = [
-        CompoundParam(
-            name="compound_index",
+    def prompt_config(self, provider=None):
+        provider = self.get_input_provider(provider)
+        compound_index, compound_type = self.compound_selection(
             role="reference",
-            prompt="Choose the site compound (number): ",
-        ),
-        pair_selector_schema(
-            name="selector",
-            label="the q6 neighbour definition",
-            ref_compound_field="compound_index",
+            prompt_text="Choose the site compound (number): ",
+            provider=provider,
+        )
+        selector = prompt_pair_selector(
+            self,
+            compound_type,
+            "the q6 neighbor definition",
             default_use_distance=False,
             default_use_rank=True,
             default_min_rank=1,
             default_max_rank=4,
-        ),
-        BoolParam(
-            name="ignore_if_fewer_within_cutoff",
-            prompt="When both cutoff and rank are active, ignore sites with fewer than the requested neighbours inside the cutoff?",
-            default=False,
-        ),
-        IntParam(
-            name="bin_count_local",
-            prompt="Enter the number of bins for local q6 distribution: ",
-            default=100,
-            minval=1,
-        ),
-    ]
+            provider=provider,
+        )
+        return Q6Config(
+            compound_index=compound_index,
+            selector=selector,
+            ignore_if_fewer_within_cutoff=provider.ask_bool(
+                "When both cutoff and rank are active, ignore sites with fewer than the requested neighbors inside the cutoff?",
+                False,
+            ),
+            bin_count_local=provider.ask_int(
+                "Enter the number of bins for local q6 distribution: ", 100, minval=1
+            ),
+        )
 
     def configure(self, config: Q6Config):
         self.bind_config(config, exclude=("selector",))
@@ -107,6 +106,7 @@ class Q6Analysis(BaseAnalysis):
         self.rebuild_runtime_state()
         if self.site_indices.size < 2:
             raise ValueError("q6 requires at least two molecular sites in the initial frame.")
+        self.output_selection = self.site_selector.output_selection(self.get_compound_types())
         self.mark_configured()
 
     def rebuild_runtime_state(self):
@@ -199,21 +199,17 @@ class Q6Analysis(BaseAnalysis):
             self.global_q6_rows.append((self.frame_idx + 1, float(np.real(global_q6))))
 
     def postprocess(self):
-        filename_part = format_selection(self.selector_spec.ref_labels, self.compound_type.formula)
         if self.q6_local_hist.counts.sum() <= 0:
             console.warn("No q6 values were accumulated.")
             return
 
         self.q6_local_hist.normalize(field="count", method="total", total=100)
-        local_filename = build_output_filename("q6_local", [filename_part])
-        write_histogram_1d(local_filename, self.q6_local_hist, headers=["q6", "P(q6)"])
-        console.success(f"Saved local q6 distribution to {local_filename}")
+        local_filename = write_histogram_1d(f"q6_local_{self.output_selection}.csv", self.q6_local_hist, headers=["q6", "P(q6)"])
+        console.success(f"Saved local q6 distribution to {local_filename.name}")
 
         self.qbar6_local_hist.normalize(field="count", method="total", total=100)
-        qbar6_filename = build_output_filename("qbar6_local", [filename_part])
-        write_histogram_1d(qbar6_filename, self.qbar6_local_hist, headers=["qbar6", "P(qbar6)"])
-        console.success(f"Saved local qbar6 distribution to {qbar6_filename}")
+        qbar6_filename = write_histogram_1d(f"qbar6_{self.output_selection}.csv", self.qbar6_local_hist, headers=["qbar6", "P(qbar6)"])
+        console.success(f"Saved local qbar6 distribution to {qbar6_filename.name}")
 
-        global_filename = build_output_filename("q6_global", [filename_part])
-        write_table(global_filename, headers=["frame", "Q6"], data=self.global_q6_rows)
-        console.success(f"Saved global Q6 time series to {global_filename}")
+        global_filename = write_table(f"q6_global_{self.output_selection}.csv", headers=["frame", "Q6"], data=self.global_q6_rows)
+        console.success(f"Saved global Q6 time series to {global_filename.name}")

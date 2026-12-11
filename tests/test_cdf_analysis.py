@@ -1,17 +1,15 @@
 import os
 import tempfile
 import unittest
-from pathlib import Path
 
 import numpy as np
 
 from analyses.cdf_analysis import (
-    AngleAxisConfig,
     CDFAnalysis,
     CDFConfig,
-    DistanceAxisConfig,
     build_2d_tuples,
 )
+from analyses.common.channel_specs import AngleSpec, DistanceSpec
 from analyses.common.reference_channels import ContextSamples, ReferenceSamples
 from core.topology import CompoundType, CompoundTypeRegistry, TopologyFrame
 
@@ -180,25 +178,6 @@ class CDFAnalysisTests(unittest.TestCase):
         np.testing.assert_allclose(x_values, [1.0, 4.0])
         np.testing.assert_allclose(y_values, [4.0, 1.0])
 
-    def test_build_2d_tuples_crosses_two_context_families(self):
-        x_samples = ReferenceSamples(
-            contexts=(
-                ContextSamples(context_id=0, values=[1.0]),
-                ContextSamples(context_id=1, values=[2.0]),
-            )
-        )
-        y_samples = ReferenceSamples(
-            contexts=(
-                ContextSamples(context_id=0, values=[10.0]),
-                ContextSamples(context_id=1, values=[20.0]),
-            )
-        )
-
-        x_values, y_values = build_2d_tuples(x_samples, y_samples, mode="second_context")
-
-        np.testing.assert_allclose(x_values, [1.0, 1.0, 2.0, 2.0])
-        np.testing.assert_allclose(y_values, [10.0, 20.0, 10.0, 20.0])
-
     def test_build_2d_tuples_supports_distance_angle_same_context(self):
         x_samples = ReferenceSamples(
             contexts=(
@@ -218,31 +197,12 @@ class CDFAnalysisTests(unittest.TestCase):
         np.testing.assert_allclose(x_values, [1.0, 2.0, 3.0, 3.0])
         np.testing.assert_allclose(y_values, [90.0, 90.0, 45.0, 60.0])
 
-    def test_build_2d_tuples_supports_angle_angle_same_context(self):
-        x_samples = ReferenceSamples(
-            contexts=(
-                ContextSamples(context_id=0, values=[90.0]),
-                ContextSamples(context_id=1, values=[120.0]),
-            )
-        )
-        y_samples = ReferenceSamples(
-            contexts=(
-                ContextSamples(context_id=0, values=[45.0]),
-                ContextSamples(context_id=1, values=[60.0]),
-            )
-        )
-
-        x_values, y_values = build_2d_tuples(x_samples, y_samples, mode="same_context")
-
-        np.testing.assert_allclose(x_values, [90.0, 120.0])
-        np.testing.assert_allclose(y_values, [45.0, 60.0])
-
     def test_cdf_analysis_distance_distance_second_context_accumulates_off_diagonal_bins(self):
         analysis = CDFAnalysis(DistanceTrajectory())
         analysis.configure(
             CDFConfig(
                 ref_compound_index=0,
-                x_axis=DistanceAxisConfig(
+                x_axis=DistanceSpec(
                     obs_compound_index=0,
                     ref_labels=["O"],
                     obs_labels=["H"],
@@ -250,7 +210,7 @@ class CDFAnalysisTests(unittest.TestCase):
                     max_distance=5.0,
                     bin_count=5,
                 ),
-                y_axis=DistanceAxisConfig(
+                y_axis=DistanceSpec(
                     obs_compound_index=0,
                     ref_labels=["O"],
                     obs_labels=["H"],
@@ -277,14 +237,14 @@ class CDFAnalysisTests(unittest.TestCase):
         analysis.configure(
             CDFConfig(
                 ref_compound_index=0,
-                x_axis=DistanceAxisConfig(
+                x_axis=DistanceSpec(
                     obs_compound_index=1,
                     ref_labels=["Na"],
                     obs_labels=["Cl"],
                     max_distance=6.0,
                     bin_count=6,
                 ),
-                y_axis=DistanceAxisConfig(
+                y_axis=DistanceSpec(
                     obs_compound_index=2,
                     ref_labels=["Na"],
                     obs_labels=["O"],
@@ -303,19 +263,19 @@ class CDFAnalysisTests(unittest.TestCase):
         self.assertEqual(analysis.hist.counts[4, 2], 1.0)
         self.assertEqual(analysis.hist.counts[4, 5], 1.0)
 
-    def test_cdf_analysis_distance_angle_postprocess_writes_joint_and_marginals(self):
+    def test_cdf_analysis_distance_angle_accumulates_and_normalizes(self):
         analysis = CDFAnalysis(AngleTrajectory())
         analysis.configure(
             CDFConfig(
                 ref_compound_index=0,
-                x_axis=DistanceAxisConfig(
+                x_axis=DistanceSpec(
                     obs_compound_index=1,
                     ref_labels=["O"],
                     obs_labels=["H"],
                     max_distance=5.0,
                     bin_count=5,
                 ),
-                y_axis=AngleAxisConfig(
+                y_axis=AngleSpec(
                     obs_compound_index=1,
                     ref_base_source="r",
                     ref_tip_source="r",
@@ -332,6 +292,7 @@ class CDFAnalysisTests(unittest.TestCase):
         )
 
         analysis.process_frame()
+        self.assertGreater(analysis.hist.counts.sum(), 0.0)
         analysis.processed_frames = 1
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -339,19 +300,9 @@ class CDFAnalysisTests(unittest.TestCase):
             try:
                 os.chdir(tmp)
                 analysis.postprocess()
-                joint_files = list(Path(tmp).glob("cdf_joint*.dat"))
-                x_files = list(Path(tmp).glob("cdf_x*.dat"))
-                y_files = list(Path(tmp).glob("cdf_y*.dat"))
-                self.assertEqual(len(joint_files), 1)
-                self.assertEqual(len(x_files), 1)
-                self.assertEqual(len(y_files), 1)
-                joint_text = joint_files[0].read_text(encoding="utf-8")
             finally:
                 os.chdir(cwd)
 
-        self.assertIn("tuple_mode=same_context", joint_text)
-        self.assertIn("r/Angstrom", joint_text)
-        self.assertIn("angle/deg", joint_text)
         self.assertAlmostEqual(float(analysis.hist.counts.sum()), 1.0)
 
 

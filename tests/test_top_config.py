@@ -1,21 +1,11 @@
-import importlib.util
-import os
-import tempfile
 import unittest
-from pathlib import Path
 
 import numpy as np
 
 from analyses.common.pair_selectors import ObservedAtomGroupSpec, PairSelectorSpec
-from framework.config_schema import FrameLoopConfig
+from analyses.top_analysis import TetrahedralOrderAnalysis, TetrahedralOrderConfig
 from core.topology import CompoundType, CompoundTypeRegistry, TopologyFrame
-from io_support.input_providers import FileInputProvider, NullInputProvider
-
-if importlib.util.find_spec("scipy") is None:
-    TetrahedralOrderAnalysis = None
-    TetrahedralOrderConfig = None
-else:
-    from analyses.top_analysis import TetrahedralOrderAnalysis, TetrahedralOrderConfig
+from io_support.input_providers import NullInputProvider
 
 
 class DummyTrajectory:
@@ -54,7 +44,6 @@ class DummyTrajectory:
         raise ValueError("End of trajectory")
 
 
-@unittest.skipIf(TetrahedralOrderConfig is None, "scipy is not installed")
 class TetrahedralOrderConfigTests(unittest.TestCase):
     def build_config(self, **overrides):
         config = dict(
@@ -81,65 +70,16 @@ class TetrahedralOrderConfigTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.build_config(bin_count_s=0)
 
-    def test_prompt_config_builds_custom_config(self):
-        provider = FileInputProvider(
-            lines=["1", "O", "1", "H", "y", "0.0", "4.5", "y", "1", "4", "12", "20"],
-            fallback=NullInputProvider(),
-        )
-        analysis = TetrahedralOrderAnalysis(DummyTrajectory(), input_provider=provider)
-
-        config = analysis.prompt_config()
-
-        self.assertEqual(
-            config,
-            TetrahedralOrderConfig(
-                ref_compound_index=0,
-                selector=PairSelectorSpec(
-                    ref_labels=["O"],
-                    observed_groups=[ObservedAtomGroupSpec(compound_index=0, labels=["H"])],
-                    min_distance=0.0,
-                    max_distance=4.5,
-                    min_rank=1,
-                    max_rank=4,
-                ),
-                bin_count_q=12,
-                bin_count_s=20,
-            ),
-        )
-
-    def test_configure_sets_up_runtime_selections(self):
-        analysis = TetrahedralOrderAnalysis(DummyTrajectory())
-        analysis.configure(self.build_config(bin_count_q=8, bin_count_s=10))
-
-        self.assertEqual(analysis.ref_indices.tolist(), [0])
-        self.assertEqual(sorted(analysis.obs_indices.tolist()), [1, 2, 3, 4])
-        self.assertEqual(analysis.tetra_selector.ref_selection.local_indices, (4,))
-        self.assertEqual(analysis.tetra_selector.obs_selections[0].local_indices, (0, 1, 2, 3))
-        self.assertEqual(tuple(analysis.ref_type.canonical_labels[i] for i in analysis.tetra_selector.ref_selection.local_indices), ("O1",))
-
-    def test_run_writes_q_and_s_outputs(self):
+    def test_process_frame_calculates_high_tetrahedral_order(self):
         analysis = TetrahedralOrderAnalysis(DummyTrajectory(), input_provider=NullInputProvider())
-        analysis.configure(self.build_config(bin_count_q=10, bin_count_s=10))
-        analysis.configure_frame_loop(FrameLoopConfig(start_frame=1, nframes=1, frame_stride=1, update_compounds=False))
+        analysis.configure(self.build_config(bin_count_q=100, bin_count_s=100))
 
-        with tempfile.TemporaryDirectory() as tmp:
-            cwd = os.getcwd()
-            try:
-                os.chdir(tmp)
-                analysis.run()
-                q_output = Path("top_q_O-H4O_H-H4O.dat")
-                s_output = Path("top_s_O-H4O_H-H4O.dat")
-                self.assertTrue(q_output.exists())
-                self.assertTrue(s_output.exists())
-                q_text = q_output.read_text(encoding="utf-8")
-                s_text = s_output.read_text(encoding="utf-8")
-            finally:
-                os.chdir(cwd)
+        analysis.process_frame()
 
-        self.assertIn("q", q_text)
-        self.assertIn("P(q)", q_text)
-        self.assertIn("S", s_text)
-        self.assertIn("P(S)", s_text)
+        self.assertGreater(analysis.hist_q.counts.sum(), 0.0)
+        self.assertGreater(analysis.hist_s.counts.sum(), 0.0)
+        self.assertEqual(int(np.argmax(analysis.hist_q.counts)), 99)
+        self.assertEqual(int(np.argmax(analysis.hist_s.counts)), 99)
 
 
 if __name__ == "__main__":

@@ -6,10 +6,9 @@ from dataclasses import dataclass
 import numpy as np
 
 from analyses.common.base_analysis import BaseAnalysis
-from analyses.common.pair_selectors import PairSelector, PairSelectorSpec, pair_selector_schema
-from framework.analysis_params import BoolParam, CompoundParam, FloatParam, IntParam, When
+from analyses.common.pair_selectors import PairSelector, PairSelectorSpec, prompt_pair_selector
 from io_support.console import console
-from io_support.output_writer import build_output_filename, format_selection, format_selection_group, write_table
+from io_support.output_writer import write_table
 
 
 @dataclass(frozen=True)
@@ -36,50 +35,34 @@ class DACFConfig:
 class DACFAnalysis(BaseAnalysis):
     """Dimer existence autocorrelation function analysis."""
 
-    CONFIG_CLASS = DACFConfig
-    CONFIG_SCHEMA = [
-        CompoundParam(name="ref_compound_index", role="reference"),
-        pair_selector_schema(
-            name="selector",
-            label="the dimer definition",
-            ref_compound_field="ref_compound_index",
+    def prompt_config(self, provider=None):
+        provider = self.get_input_provider(provider)
+        ref_compound_index, ref_type = self.compound_selection(role="reference", provider=provider)
+        selector = prompt_pair_selector(
+            self,
+            ref_type,
+            "the dimer definition",
             default_use_distance=True,
             default_distance_max=3.5,
-        ),
-        BoolParam(
-            name="use_continuous",
-            prompt="Use the continuous autocorrelation function?",
-            default=False,
-        ),
-        IntParam(
-            name="corr_depth",
-            prompt="Enter the maximum correlation depth (frames): ",
-            default=100,
-            minval=1,
-        ),
-        When(
-            source="use_continuous",
-            value=False,
-            steps=[
-                BoolParam(
-                    name="apply_correction",
-                    prompt="Apply the finite-size equilibrium correction?",
-                    default=True,
-                ),
-            ],
-        ),
-        FloatParam(
-            name="frame_time_fs",
-            prompt="Enter the time per frame (fs): ",
-            default=1.0,
-            minval=1e-12,
-        ),
-        BoolParam(
-            name="count_missing_as_zero",
-            prompt="Count frames with missing selected compounds as beta=0 instead of skipping them?",
-            default=True,
-        ),
-    ]
+            provider=provider,
+        )
+        use_continuous = provider.ask_bool("Use the continuous autocorrelation function?", False)
+        corr_depth = provider.ask_int("Enter the maximum correlation depth (frames): ", 100, minval=1)
+        apply_correction = True
+        if not use_continuous:
+            apply_correction = provider.ask_bool("Apply the finite-size equilibrium correction?", True)
+        return DACFConfig(
+            ref_compound_index=ref_compound_index,
+            selector=selector,
+            use_continuous=use_continuous,
+            corr_depth=corr_depth,
+            apply_correction=apply_correction,
+            frame_time_fs=provider.ask_float("Enter the time per frame (fs): ", 1.0, minval=1e-12),
+            count_missing_as_zero=provider.ask_bool(
+                "Count frames with missing selected compounds as beta=0 instead of skipping them?",
+                True,
+            ),
+        )
 
     def configure(self, config: DACFConfig):
         self.bind_config(config, exclude=("selector",))
@@ -95,6 +78,7 @@ class DACFAnalysis(BaseAnalysis):
         self.total_pair_occupancy = 0
         self.open_intervals = {}
         self.pair_intervals = defaultdict(list)
+        self.output_selection = self.dimer_selector.output_selection(self.get_compound_types())
         self.mark_configured()
 
     def rebuild_runtime_state(self):
@@ -184,13 +168,7 @@ class DACFAnalysis(BaseAnalysis):
         if dacf[0] != 0:
             dacf /= dacf[0]
 
-        filename = build_output_filename(
-            "dacf",
-            [
-                format_selection(self.selector_spec.ref_labels, self.ref_type.formula),
-                format_selection_group(self.dimer_selector.observed_selection_entries),
-            ],
-        )
-        rows = [(tau * self.frame_time_fs / 1000.0, value) for tau, value in enumerate(dacf)]
-        write_table(filename, headers=["tau/ps", "DACF"], data=rows)
-        console.success(f"Saved DACF results to {filename}")
+        mode = "con" if self.use_continuous else "int_corr" if self.apply_correction else "int_raw"
+        rows = ((tau * self.frame_time_fs / 1000.0, value) for tau, value in enumerate(dacf))
+        filename = write_table(f"dacf_{mode}_{self.output_selection}.csv", headers=["tau/ps", "DACF"], data=rows)
+        console.success(f"Saved DACF results to {filename.name}")

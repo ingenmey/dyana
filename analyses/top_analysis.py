@@ -6,10 +6,9 @@ import numpy as np
 
 from analyses.common.base_analysis import BaseAnalysis
 from analyses.common.histogram import HistogramND
-from analyses.common.pair_selectors import PairSelector, PairSelectorSpec, pair_selector_schema
-from framework.analysis_params import CompoundParam, IntParam
+from analyses.common.pair_selectors import PairSelector, PairSelectorSpec, prompt_pair_selector
 from io_support.console import console
-from io_support.output_writer import build_output_filename, format_selection, format_selection_group, write_histogram_1d
+from io_support.output_writer import write_histogram_1d
 
 
 @dataclass(frozen=True)
@@ -33,31 +32,29 @@ class TetrahedralOrderConfig:
 class TetrahedralOrderAnalysis(BaseAnalysis):
     """Tetrahedral orientational/translational order analysis."""
 
-    CONFIG_CLASS = TetrahedralOrderConfig
-    CONFIG_SCHEMA = [
-        CompoundParam(name="ref_compound_index", role="reference"),
-        pair_selector_schema(
-            name="selector",
-            label="the tetrahedral neighbour definition",
-            ref_compound_field="ref_compound_index",
+    def prompt_config(self, provider=None):
+        provider = self.get_input_provider(provider)
+        ref_compound_index, ref_type = self.compound_selection(role="reference", provider=provider)
+        selector = prompt_pair_selector(
+            self,
+            ref_type,
+            "the tetrahedral neighbor definition",
             default_use_distance=False,
             default_use_rank=True,
             default_min_rank=1,
             default_max_rank=4,
-        ),
-        IntParam(
-            name="bin_count_q",
-            prompt="Enter the number of bins for angular tetrahedral order distribution q: ",
-            default=100,
-            minval=1,
-        ),
-        IntParam(
-            name="bin_count_s",
-            prompt="Enter the number of bins for radial tetrahedral order distribution S: ",
-            default=10000,
-            minval=1,
-        ),
-    ]
+            provider=provider,
+        )
+        return TetrahedralOrderConfig(
+            ref_compound_index=ref_compound_index,
+            selector=selector,
+            bin_count_q=provider.ask_int(
+                "Enter the number of bins for angular tetrahedral order distribution q: ", 100, minval=1
+            ),
+            bin_count_s=provider.ask_int(
+                "Enter the number of bins for radial tetrahedral order distribution S: ", 10000, minval=1
+            ),
+        )
 
     def configure(self, config: TetrahedralOrderConfig):
         self.bind_config(config, exclude=("selector",))
@@ -73,6 +70,7 @@ class TetrahedralOrderAnalysis(BaseAnalysis):
 
         self.hist_q = HistogramND([np.linspace(0.0, 1.0, self.bin_count_q + 1)], mode="linear")
         self.hist_s = HistogramND([np.linspace(0.0, 1.0, self.bin_count_s + 1)], mode="linear")
+        self.output_selection = self.tetra_selector.output_selection(self.get_compound_types())
         self.mark_configured()
 
     def rebuild_runtime_state(self):
@@ -128,16 +126,10 @@ class TetrahedralOrderAnalysis(BaseAnalysis):
             console.warn("No tetrahedral order values were accumulated.")
             return
 
-        filename_parts = [
-            format_selection(self.selector_spec.ref_labels, self.ref_type.formula),
-            format_selection_group(self.tetra_selector.observed_selection_entries),
-        ]
         self.hist_q.normalize(field="count", method="total", total=100)
-        q_filename = build_output_filename("top_q", filename_parts)
-        write_histogram_1d(q_filename, self.hist_q, headers=["q", "P(q)"])
-        console.success(f"Saved tetrahedral orientational order results to {q_filename}")
+        q_filename = write_histogram_1d(f"top_q_{self.output_selection}.csv", self.hist_q, headers=["q", "P(q)"])
+        console.success(f"Saved tetrahedral orientational order results to {q_filename.name}")
 
         self.hist_s.normalize(field="count", method="total", total=100)
-        s_filename = build_output_filename("top_s", filename_parts)
-        write_histogram_1d(s_filename, self.hist_s, headers=["S", "P(S)"])
-        console.success(f"Saved tetrahedral translational order results to {s_filename}")
+        s_filename = write_histogram_1d(f"top_s_{self.output_selection}.csv", self.hist_s, headers=["S", "P(S)"])
+        console.success(f"Saved tetrahedral translational order results to {s_filename.name}")

@@ -1,5 +1,3 @@
-import importlib.util
-import io
 import os
 import tempfile
 import unittest
@@ -8,22 +6,14 @@ from pathlib import Path
 import numpy as np
 
 from core.topology import CompoundType, CompoundTypeRegistry, TopologyFrame
-from framework.config_schema import FrameLoopConfig
-from io_support.console import console
-from io_support.input_providers import FileInputProvider, NullInputProvider
-
-if importlib.util.find_spec("scipy") is None:
-    PercolationAnalysis = None
-    PercolationCompoundSelection = None
-    PercolationConfig = None
-    _fit_power_law = None
-else:
-    from analyses.percolation_analysis import (
-        PercolationAnalysis,
-        PercolationCompoundSelection,
-        PercolationConfig,
-        _fit_power_law,
-    )
+from analyses.common.base_analysis import FrameLoopConfig
+from io_support.input_providers import NullInputProvider
+from analyses.percolation_analysis import (
+    PercolationAnalysis,
+    PercolationCompoundSelection,
+    PercolationConfig,
+    _fit_power_law,
+)
 
 
 class PercolationTrajectory:
@@ -110,24 +100,49 @@ class PeriodicPercolationTrajectory:
         raise ValueError("End of trajectory")
 
 
+class DirectionalPercolationTrajectory:
+    def __init__(self):
+        self.box_size = np.full(3, 20.0)
+        self.coords = np.array(
+            [[0.0, 0.0, 0.0], [0.5, 0.0, 0.0], [1.4, 0.0, 0.0], [1.9, 0.0, 0.0], [2.8, 0.0, 0.0]]
+        )
+        seed_type = CompoundType(
+            0, ("O", (), "seed"), "O", ("O1",), {"O1": 0}, (), ("O",), (16.0,)
+        )
+        donor_type = CompoundType(
+            1, ("HO", (), "donor"), "HO", ("H1", "O1"), {"H1": 0, "O1": 1}, ((0, 1),),
+            ("H", "O"), (1.0, 16.0),
+        )
+        self.topology_registry = CompoundTypeRegistry([seed_type, donor_type])
+        self.topology_frame = TopologyFrame(
+            registry=self.topology_registry,
+            molecule_atom_ids_by_key={
+                seed_type.key: np.array([[0]], dtype=np.int32),
+                donor_type.key: np.array([[1, 2], [3, 4]], dtype=np.int32),
+            },
+            atom_to_type_id=np.array([0, 1, 1, 1, 1], dtype=np.int32),
+            atom_to_molecule_index=np.array([0, 0, 0, 1, 1], dtype=np.int32),
+            atom_to_local_index=np.array([0, 0, 1, 0, 1], dtype=np.int32),
+        )
+
+
 def parse_numeric_table(text):
     rows = []
     for line in text.splitlines():
         stripped = line.strip()
         if not stripped or stripped.startswith("#"):
             continue
-        rows.append([float(value) for value in stripped.split()])
+        rows.append([float(value) for value in stripped.split(";")])
     return np.array(rows, dtype=float)
 
 
-@unittest.skipIf(PercolationConfig is None, "scipy is not installed")
 class PercolationAnalysisTests(unittest.TestCase):
     def build_config(self, **overrides):
         config = PercolationConfig(
             compounds=[PercolationCompoundSelection(compound_index=0, acceptor_labels=["O"], proton_labels=["H"])],
             cutoff=1.0,
             max_depth=2,
-            use_alternating=False,
+            direction=0,
             fit_min_depth=1,
             fit_max_depth=-1,
         )
@@ -164,69 +179,64 @@ class PercolationAnalysisTests(unittest.TestCase):
             self.build_config(fit_min_depth=0)
         with self.assertRaises(ValueError):
             self.build_config(fit_min_depth=2, fit_max_depth=1)
+        with self.assertRaises(ValueError):
+            self.build_config(direction=3)
+        with self.assertRaises(ValueError):
+            self.build_config(restrict_seeds=True)
+        with self.assertRaises(ValueError):
+            self.build_config(restrict_seeds=True, seed_compound_indices=[1])
 
-    def test_prompt_config_builds_supported_config(self):
-        provider = FileInputProvider(
-            lines=["1", "O", "", "1.0", "4", "y", "1", "-1"],
-            fallback=NullInputProvider(),
-        )
-        analysis = PercolationAnalysis(PercolationTrajectory(), input_provider=provider)
+    def test_power_law_fit_and_insufficient_data(self):
+        slope, intercept = _fit_power_law([1.0, 2.0, 4.0], [1.0, 4.0, 16.0])
+        self.assertAlmostEqual(slope, 2.0)
+        self.assertAlmostEqual(intercept, 0.0)
 
-        config = analysis.prompt_config()
-
-        self.assertEqual(
-            config,
-            PercolationConfig(
-                compounds=[PercolationCompoundSelection(compound_index=0, acceptor_labels=["O"], proton_labels=[])],
-                cutoff=1.0,
-                max_depth=4,
-                use_alternating=True,
-                fit_min_depth=1,
-                fit_max_depth=-1,
-            ),
-        )
-
-    def test_configure_sets_up_runtime_state(self):
-        analysis = PercolationAnalysis(PercolationTrajectory())
-        analysis.configure(self.build_config())
-
-        self.assertEqual(analysis.n_nodes, 3)
-        self.assertEqual(analysis.acceptor_indices.tolist(), [1, 3, 5])
-        self.assertEqual(analysis.acceptor_owner_ids.tolist(), [0, 1, 2])
-        self.assertEqual(analysis.proton_indices.tolist(), [0, 2, 4])
-        self.assertEqual(analysis.proton_owner_ids.tolist(), [0, 1, 2])
-        self.assertEqual(analysis.representative_atom_ids.tolist(), [1, 3, 5])
-
-    def test_fit_power_law_returns_nan_when_too_few_points_survive(self):
         slope, intercept = _fit_power_law([1.0, 2.0], [0.0, 3.0])
         self.assertTrue(np.isnan(slope))
         self.assertTrue(np.isnan(intercept))
 
+    def test_restricted_acceptor_to_donor_path_follows_accepted_bonds(self):
+        compounds = [
+            PercolationCompoundSelection(0, ["O"], []),
+            PercolationCompoundSelection(1, ["O"], ["H"]),
+        ]
+        values = dict(
+            compounds=compounds,
+            restrict_seeds=True,
+            seed_compound_indices=[0],
+            cutoff=0.6,
+            max_depth=2,
+            fit_min_depth=1,
+        )
+
+        acidic = PercolationAnalysis(DirectionalPercolationTrajectory())
+        acidic.configure(PercolationConfig(direction=1, **values))
+        acidic.process_frame()
+        np.testing.assert_array_equal(acidic.reach_counts, [0, 0])
+
+        alkaline = PercolationAnalysis(DirectionalPercolationTrajectory())
+        alkaline.configure(PercolationConfig(direction=2, **values))
+        alkaline.process_frame()
+        np.testing.assert_array_equal(alkaline.reach_counts, [1, 1])
+        np.testing.assert_array_equal(alkaline.depth_counts, [1, 1])
+        self.assertEqual(alkaline.total_seeds, 1)
+
     def test_run_writes_directed_reachability_metrics(self):
         analysis = PercolationAnalysis(PercolationTrajectory(), input_provider=NullInputProvider())
-        analysis.configure(self.build_config(use_alternating=True, fit_min_depth=1))
+        analysis.configure(self.build_config(direction=1, fit_min_depth=1))
         analysis.configure_frame_loop(FrameLoopConfig(start_frame=1, nframes=1, frame_stride=1, update_compounds=False))
-        output = io.StringIO()
-        previous_console_state = console.capture_state()
-
         with tempfile.TemporaryDirectory() as tmp:
             cwd = os.getcwd()
             try:
                 os.chdir(tmp)
-                console.configure(stream=output, log_path=None, use_color=False)
                 analysis.run()
-                result = Path("percolation_alternating.dat")
-                self.assertTrue(result.exists())
-                text = result.read_text(encoding="utf-8")
-                data = parse_numeric_table(text)
+                result = Path("perc_don-acc_HO_HO_[Oa]_[Hd].csv")
+                pathway_result = Path("perc_reach_don-acc_HO_HO_[Oa]_[Hd].csv")
+                data = parse_numeric_table(result.read_text(encoding="utf-8"))
+                pathway_data = parse_numeric_table(pathway_result.read_text(encoding="utf-8"))
             finally:
-                console.close()
-                console.restore_state(previous_console_state)
                 os.chdir(cwd)
 
-        self.assertIn("ShellPopulation", text)
-        self.assertIn("A_l", text)
-        self.assertIn("R_l", text)
         np.testing.assert_allclose(
             data,
             [
@@ -236,44 +246,32 @@ class PercolationAnalysisTests(unittest.TestCase):
             ],
             atol=1e-6,
         )
-        console_text = output.getvalue()
-        self.assertIn("S(l)=0.666667, A(l)=1.666667, R(l)=1.600000", console_text)
-        self.assertIn("d_l: 0.263034", console_text)
-        self.assertIn("d_min: 1.000000", console_text)
-        self.assertIn("d_f: 0.263034", console_text)
-        self.assertIn("mean out-degree: 0.666667", console_text)
-        self.assertIn("mean in-degree: 0.666667", console_text)
-        self.assertIn("f_out_degree2: 0.000000", console_text)
-        self.assertIn("f_in_degree2: 0.000000", console_text)
-        self.assertIn("f_out_branch: 0.000000", console_text)
-        self.assertIn("f_in_branch: 0.000000", console_text)
-        self.assertNotIn("loop density:", console_text)
+        np.testing.assert_allclose(
+            pathway_data,
+            [[1.0, 2.0, 2.0 / 3.0], [2.0, 1.0, 1.0 / 3.0]],
+            atol=1e-6,
+        )
+        self.assertEqual((analysis.out_degree_sum, analysis.out_degree_count), (2.0, 3))
+        self.assertEqual((analysis.in_degree_sum, analysis.in_degree_count), (2.0, 3))
+        self.assertEqual((analysis.out_degree2_count, analysis.out_branch_count), (0, 0))
+        self.assertEqual((analysis.in_degree2_count, analysis.in_branch_count), (0, 0))
 
     def test_run_writes_undirected_network_metrics(self):
         analysis = PercolationAnalysis(PercolationTrajectory(), input_provider=NullInputProvider())
-        analysis.configure(self.build_config(use_alternating=False, fit_min_depth=1))
+        analysis.configure(self.build_config(direction=0, fit_min_depth=1))
         analysis.configure_frame_loop(FrameLoopConfig(start_frame=1, nframes=1, frame_stride=1, update_compounds=False))
-        output = io.StringIO()
-        previous_console_state = console.capture_state()
-
         with tempfile.TemporaryDirectory() as tmp:
             cwd = os.getcwd()
             try:
                 os.chdir(tmp)
-                console.configure(stream=output, log_path=None, use_color=False)
                 analysis.run()
-                result = Path("percolation_network.dat")
-                self.assertTrue(result.exists())
-                text = result.read_text(encoding="utf-8")
-                data = parse_numeric_table(text)
+                result = Path("perc_undir_HO_HO_[Oa]_[Hd].csv")
+                pathway_result = Path("perc_reach_undir_HO_HO_[Oa]_[Hd].csv")
+                data = parse_numeric_table(result.read_text(encoding="utf-8"))
+                pathway_data = parse_numeric_table(pathway_result.read_text(encoding="utf-8"))
             finally:
-                console.close()
-                console.restore_state(previous_console_state)
                 os.chdir(cwd)
 
-        self.assertIn("ShellPopulation", text)
-        self.assertIn("A_l", text)
-        self.assertIn("R_l", text)
         np.testing.assert_allclose(
             data,
             [
@@ -283,16 +281,16 @@ class PercolationAnalysisTests(unittest.TestCase):
             ],
             atol=1e-6,
         )
-        console_text = output.getvalue()
-        self.assertIn("d_l: 0.362570", console_text)
-        self.assertIn("d_min: 1.000000", console_text)
-        self.assertIn("d_f: 0.362570", console_text)
-        self.assertIn("mean degree: 1.333333", console_text)
-        self.assertIn("f_degree2: 0.333333", console_text)
-        self.assertIn("f_branch: 0.000000", console_text)
-        self.assertIn("loop density: 0.000000", console_text)
+        np.testing.assert_allclose(
+            pathway_data,
+            [[1.0, 3.0, 1.0], [2.0, 2.0, 2.0 / 3.0]],
+            atol=1e-6,
+        )
+        self.assertEqual((analysis.degree_sum, analysis.degree_count), (4.0, 3))
+        self.assertEqual((analysis.degree2_count, analysis.branch_count), (1, 0))
+        self.assertEqual((analysis.loop_density_sum, analysis.loop_density_count), (0.0, 1))
 
-    def test_r_l_respects_minimum_image_in_undirected_mode(self):
+    def test_r_n_respects_minimum_image_in_undirected_mode(self):
         analysis = PercolationAnalysis(PeriodicPercolationTrajectory(), input_provider=NullInputProvider())
         analysis.configure(self.build_config(max_depth=1, fit_min_depth=1, cutoff=0.8))
         analysis.configure_frame_loop(FrameLoopConfig(start_frame=1, nframes=1, frame_stride=1, update_compounds=False))
@@ -302,7 +300,7 @@ class PercolationAnalysisTests(unittest.TestCase):
             try:
                 os.chdir(tmp)
                 analysis.run()
-                result = Path("percolation_network.dat")
+                result = Path("perc_undir_HO_HO_[Oa]_[Hd].csv")
                 self.assertTrue(result.exists())
                 data = parse_numeric_table(result.read_text(encoding="utf-8"))
             finally:

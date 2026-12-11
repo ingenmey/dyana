@@ -5,7 +5,21 @@ from dataclasses import dataclass
 import numpy as np
 
 from analyses.common.reference_channels import AngleChannel, DistanceChannel
-from framework.analysis_params import AtomLabelsParam, BoolParam, ChoiceParam, CompoundParam, FloatParam, Group, IntParam, Variant, When
+from io_support.console import console
+from io_support.output_writer import atom_token, compound_tokens, selection_name
+
+
+def channel_stem(axis, ref_type, obs_type, compounds):
+    tokens = compound_tokens(compounds)
+    ref, obs = tokens[ref_type.key], tokens[obs_type.key]
+    if isinstance(axis, DistanceSpec):
+        return "rdf_" + selection_name(("r", [(ref, axis.ref_labels)]), ("o", [(obs, axis.obs_labels)]))
+    endpoints = [
+        atom_token(getattr(axis, f"{end}_labels"), getattr(axis, f"{end}_source"))
+        for end in ("ref_base", "ref_tip", "obs_base", "obs_tip")
+    ]
+    a, b, c, d = endpoints
+    return f"adf_{ref}_{obs}_[{a}_{b}]-[{c}_{d}]"
 
 
 @dataclass(frozen=True)
@@ -67,37 +81,108 @@ class AngleSpec:
             raise ValueError("v2_cutoff must be >= 0 or None.")
 
 
-def distance_spec_schema(name: str, label: str) -> Group:
-    """Prompt schema for one shared distance channel spec."""
-    return Group(name=name, config_class=DistanceSpec, steps=_distance_spec_steps(label))
+def prompt_distance_spec(owner, ref_type, label, provider=None):
+    """Prompt for one distance-valued channel."""
+    provider = owner.get_input_provider(provider)
+    obs_compound_index, obs_type = owner.compound_selection(
+        role="observed",
+        prompt_text=f"Choose the observed compound for {label} (number): ",
+        provider=provider,
+    )
+    ref_labels = owner.atom_selection(
+        role="reference",
+        compound=ref_type,
+        prompt_text=f"Which reference atom(s) define {label}? (comma-separated) ",
+        provider=provider,
+    )
+    obs_labels = owner.atom_selection(
+        role="observed",
+        compound=obs_type,
+        prompt_text=f"Which observed atom(s) define {label}? (comma-separated) ",
+        provider=provider,
+    )
+    include_intramolecular = False
+    if obs_type.key == ref_type.key:
+        include_intramolecular = provider.ask_bool(f"Include intramolecular distances in {label}?", False)
+    return DistanceSpec(
+        obs_compound_index=obs_compound_index,
+        ref_labels=ref_labels,
+        obs_labels=obs_labels,
+        include_intramolecular=include_intramolecular,
+        max_distance=provider.ask_float(
+            f"Enter the maximum distance for {label} (in Angstrom): ", 10.0, minval=0.1
+        ),
+        bin_count=provider.ask_int(f"Enter the number of bins for {label}: ", 1000, minval=1),
+    )
 
 
-def angle_spec_schema(name: str, label: str) -> Group:
-    """Prompt schema for one shared angle channel spec."""
-    return Group(name=name, config_class=AngleSpec, steps=_angle_spec_steps(label))
+def prompt_angle_spec(owner, ref_type, label, provider=None):
+    """Prompt for one angle-valued channel."""
+    provider = owner.get_input_provider(provider)
+    obs_compound_index, obs_type = owner.compound_selection(
+        role="observed",
+        prompt_text=f"Choose the observed compound for {label} (number): ",
+        provider=provider,
+    )
 
+    sources = {}
+    for field, prompt, default in (
+        ("ref_base_source", "Base atom of the first vector", "r"),
+        ("ref_tip_source", "Tip atom of the first vector", "r"),
+        ("obs_base_source", "Base atom of the second vector", "o"),
+        ("obs_tip_source", "Tip atom of the second vector", "o"),
+    ):
+        sources[field] = provider.ask_choice(f"{prompt} for {label}?", ["r", "o"], default)
 
-def axis_spec_schema(name: str, label: str) -> Group:
-    """Prompt schema for one shared scalar-axis spec selectable by kind."""
-    return Group(
-        name=name,
-        config_class=_build_axis_spec,
-        steps=[
-            ChoiceParam(
-                name="kind",
-                prompt=f"Channel kind for {label}?",
-                choices=["distance", "angle"],
-                default="distance",
-            ),
-            Variant(
-                name=f"{name}_variant",
-                selector="kind",
-                cases={
-                    "distance": _distance_spec_steps(label),
-                    "angle": _angle_spec_steps(label),
-                },
-            ),
-        ],
+    labels = {}
+    for field, prompt, source in (
+        ("ref_base_labels", "Which atom(s) are at the base of the first vector", sources["ref_base_source"]),
+        ("ref_tip_labels", "Which atom(s) are at the tip of the first vector", sources["ref_tip_source"]),
+        ("obs_base_labels", "Which atom(s) are at the base of the second vector", sources["obs_base_source"]),
+        ("obs_tip_labels", "Which atom(s) are at the tip of the second vector", sources["obs_tip_source"]),
+    ):
+        labels[field] = owner.atom_selection(
+            compound=ref_type if source == "r" else obs_type,
+            prompt_text=f"{prompt} for {label}? ",
+            provider=provider,
+        )
+
+    enforce_shared_atom = False
+    if sorted(labels["ref_tip_labels"]) == sorted(labels["obs_base_labels"]):
+        enforce_shared_atom = provider.ask_bool(
+            "Should the tip atom of the reference vector and the base atom of the observed vector be the same atom?",
+            True,
+        )
+
+    bin_count = provider.ask_int(f"Enter the number of bins for {label}: ", 180, minval=1)
+    cutoffs = []
+    for vector_name in ("first", "second"):
+        while True:
+            answer = provider.ask_str(
+                f"Enter maximum length for the {vector_name} vector of {label}: ",
+                default="",
+                display_default="None",
+            ).strip()
+            if not answer:
+                cutoffs.append(None)
+                break
+            try:
+                cutoff = float(answer)
+            except ValueError:
+                cutoff = -1.0
+            if cutoff >= 0:
+                cutoffs.append(cutoff)
+                break
+            console.warn("Please enter a non-negative number or leave blank.")
+
+    return AngleSpec(
+        obs_compound_index=obs_compound_index,
+        **sources,
+        **labels,
+        enforce_shared_atom=enforce_shared_atom,
+        bin_count=bin_count,
+        v1_cutoff=cutoffs[0],
+        v2_cutoff=cutoffs[1],
     )
 
 
@@ -175,141 +260,3 @@ def build_angle_channel(owner, ref_type, ref_key, spec: AngleSpec, output_name="
         obs_tip_selection,
         channel,
     )
-
-
-def _distance_spec_steps(label: str) -> list[object]:
-    return [
-        CompoundParam(
-            name="obs_compound_index",
-            role="observed",
-            prompt=f"Choose the observed compound for {label} (number): ",
-        ),
-        AtomLabelsParam(
-            name="ref_labels",
-            role="reference",
-            compound="ref_compound_index",
-            prompt=f"Which reference atom(s) define {label}? (comma-separated) ",
-        ),
-        AtomLabelsParam(
-            name="obs_labels",
-            role="observed",
-            compound="obs_compound_index",
-            prompt=f"Which observed atom(s) define {label}? (comma-separated) ",
-        ),
-        When(
-            source="obs_compound_index",
-            value_source="ref_compound_index",
-            steps=[
-                BoolParam(
-                    name="include_intramolecular",
-                    prompt=f"Include intramolecular distances in {label}?",
-                    default=False,
-                ),
-            ],
-        ),
-        FloatParam(
-            name="max_distance",
-            prompt=f"Enter the maximum distance for {label} (in Angstrom): ",
-            default=10.0,
-            minval=0.1,
-        ),
-        IntParam(
-            name="bin_count",
-            prompt=f"Enter the number of bins for {label}: ",
-            default=1000,
-            minval=1,
-        ),
-    ]
-
-
-def _angle_spec_steps(label: str) -> list[object]:
-    return [
-        CompoundParam(
-            name="obs_compound_index",
-            role="observed",
-            prompt=f"Choose the observed compound for {label} (number): ",
-        ),
-        ChoiceParam(
-            name="ref_base_source",
-            prompt=f"Base atom of the first vector for {label}?",
-            choices=["r", "o"],
-            default="r",
-        ),
-        ChoiceParam(
-            name="ref_tip_source",
-            prompt=f"Tip atom of the first vector for {label}?",
-            choices=["r", "o"],
-            default="r",
-        ),
-        AtomLabelsParam(
-            name="ref_base_labels",
-            prompt=f"Which atom(s) are at the base of the first vector for {label}? ",
-        ),
-        AtomLabelsParam(
-            name="ref_tip_labels",
-            prompt=f"Which atom(s) are at the tip of the first vector for {label}? ",
-        ),
-        ChoiceParam(
-            name="obs_base_source",
-            prompt=f"Base atom of the second vector for {label}?",
-            choices=["r", "o"],
-            default="o",
-        ),
-        ChoiceParam(
-            name="obs_tip_source",
-            prompt=f"Tip atom of the second vector for {label}?",
-            choices=["r", "o"],
-            default="o",
-        ),
-        AtomLabelsParam(
-            name="obs_base_labels",
-            prompt=f"Which atom(s) are at the base of the second vector for {label}? ",
-        ),
-        AtomLabelsParam(
-            name="obs_tip_labels",
-            prompt=f"Which atom(s) are at the tip of the second vector for {label}? ",
-        ),
-        When(
-            source="ref_tip_labels",
-            op="unordered==",
-            value_source="obs_base_labels",
-            steps=[
-                BoolParam(
-                    name="enforce_shared_atom",
-                    prompt="Should the tip atom of the reference vector and the base atom of the observed vector be the same atom?",
-                    default=True,
-                ),
-            ],
-        ),
-        IntParam(
-            name="bin_count",
-            prompt=f"Enter the number of bins for {label}: ",
-            default=180,
-            minval=1,
-        ),
-        FloatParam(
-            name="v1_cutoff",
-            prompt=f"Enter maximum length for the first vector of {label}: ",
-            default=None,
-            display_default="None",
-            minval=0.0,
-            allow_none=True,
-        ),
-        FloatParam(
-            name="v2_cutoff",
-            prompt=f"Enter maximum length for the second vector of {label}: ",
-            default=None,
-            display_default="None",
-            minval=0.0,
-            allow_none=True,
-        ),
-    ]
-
-
-def _build_axis_spec(**kwargs):
-    kind = kwargs.pop("kind")
-    if kind == "distance":
-        return DistanceSpec(**kwargs)
-    if kind == "angle":
-        return AngleSpec(**kwargs)
-    raise ValueError(f"Unsupported axis kind: {kind!r}")

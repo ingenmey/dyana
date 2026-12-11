@@ -4,11 +4,10 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from framework.analysis_params import BoolParam, ChoiceParam, FloatParam
 from analyses.common.base_analysis import BaseAnalysis
 from analyses.common.histogram import HistogramND
 from io_support.console import console
-from io_support.output_writer import build_output_filename, write_histogram_1d
+from io_support.output_writer import write_histogram_1d
 
 
 @dataclass(frozen=True)
@@ -29,26 +28,20 @@ class DensityConfig:
 class DensityAnalysis(BaseAnalysis):
     """One-dimensional density profile over molecule centers of mass."""
 
-    CONFIG_CLASS = DensityConfig
-    CONFIG_SCHEMA = [
-        ChoiceParam(
-            name="axis",
-            prompt="Choose the axis for density analysis",
-            choices=["x", "y", "z"],
-            default="z",
-        ),
-        FloatParam(
-            name="step_size",
-            prompt="Enter the step size for density calculation (in Angstrom): ",
-            default=0.1,
-            minval=1e-12,
-        ),
-        BoolParam(
-            name="per_compound_normalization",
-            prompt="Normalize each compound using only the frames in which it appeared?",
-            default=False,
-        ),
-    ]
+    def prompt_config(self, provider=None):
+        provider = self.get_input_provider(provider)
+        return DensityConfig(
+            axis=provider.ask_choice("Choose the axis for density analysis", ("x", "y", "z"), "z"),
+            step_size=provider.ask_float(
+                "Enter the step size for density calculation (in Angstrom): ",
+                0.1,
+                minval=1e-12,
+            ),
+            per_compound_normalization=provider.ask_bool(
+                "Normalize each compound using only the frames in which it appeared?",
+                False,
+            ),
+        )
 
     def configure(self, config: DensityConfig):
         self.bind_config(config)
@@ -112,6 +105,5 @@ class DensityAnalysis(BaseAnalysis):
 
         sorted_formulas = [self.all_compounds[k] for k in sorted(self.all_compounds)]
         headers = ["r/Angstrom"] + sorted_formulas
-        fname = build_output_filename("density")
-        write_histogram_1d(fname, self.hist, headers=headers, fields=sorted_formulas)
-        console.success(f"Saved density results to {fname}")
+        fname = write_histogram_1d("dens.csv", self.hist, headers=headers, fields=sorted_formulas)
+        console.success(f"Saved density results to {fname.name}")

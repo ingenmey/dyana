@@ -5,15 +5,19 @@ from dataclasses import dataclass
 import numpy as np
 
 from analyses.common.base_analysis import BaseAnalysis
-from analyses.common.channel_specs import AngleSpec, DistanceSpec, axis_spec_schema, build_angle_channel, build_distance_channel
+from analyses.common.channel_specs import (
+    AngleSpec,
+    DistanceSpec,
+    build_angle_channel,
+    build_distance_channel,
+    channel_stem,
+    prompt_angle_spec,
+    prompt_distance_spec,
+)
 from analyses.common.histogram import HistogramND
 from analyses.common.reference_channels import AngleChannel, DistanceChannel, ReferenceSamples
-from framework.analysis_params import BoolParam, ChoiceParam, CompoundParam, When
 from io_support.console import console
-from io_support.output_writer import build_output_filename, format_selection, write_table
-
-DistanceAxisConfig = DistanceSpec
-AngleAxisConfig = AngleSpec
+from io_support.output_writer import resolve_output_path, write_table
 
 
 @dataclass(frozen=True)
@@ -84,29 +88,33 @@ def build_2d_tuples(
 class CDFAnalysis(BaseAnalysis):
     """Two-dimensional combined distribution function over two scalar axes."""
 
-    CONFIG_CLASS = CDFConfig
-    CONFIG_SCHEMA = [
-        CompoundParam(name="ref_compound_index", role="reference"),
-        axis_spec_schema(name="x_axis", label="the X axis"),
-        axis_spec_schema(name="y_axis", label="the Y axis"),
-        ChoiceParam(
-            name="tuple_mode",
-            prompt="How should both axes be combined?",
-            choices=["same_context", "second_context"],
-            default="same_context",
-        ),
-        When(
-            source="tuple_mode",
-            value="second_context",
-            steps=[
-                BoolParam(
-                    name="exclude_identical_contexts",
-                    prompt="Exclude identical observed contexts when both axes use the same observed family?",
-                    default=True,
-                ),
-            ],
-        ),
-    ]
+    def prompt_config(self, provider=None):
+        provider = self.get_input_provider(provider)
+        ref_compound_index, ref_type = self.compound_selection(role="reference", provider=provider)
+        axes = []
+        for axis_name in ("X", "Y"):
+            label = f"the {axis_name} axis"
+            kind = provider.ask_choice(f"Channel kind for {label}?", ["distance", "angle"], "distance")
+            if kind == "distance":
+                axes.append(prompt_distance_spec(self, ref_type, label, provider))
+            else:
+                axes.append(prompt_angle_spec(self, ref_type, label, provider))
+
+        tuple_mode = provider.ask_choice(
+            "How should both axes be combined?", ["same_context", "second_context"], "same_context"
+        )
+        exclude_identical_contexts = False
+        if tuple_mode == "second_context":
+            exclude_identical_contexts = provider.ask_bool(
+                "Exclude identical observed contexts when both axes use the same observed family?", True
+            )
+        return CDFConfig(
+            ref_compound_index=ref_compound_index,
+            x_axis=axes[0],
+            y_axis=axes[1],
+            tuple_mode=tuple_mode,
+            exclude_identical_contexts=exclude_identical_contexts,
+        )
 
     def configure(self, config: CDFConfig):
         self.bind_config(config)
@@ -125,6 +133,11 @@ class CDFAnalysis(BaseAnalysis):
             raise ValueError("One or both CDF axes matched no values in the initial frame.")
 
         self.hist = HistogramND([self.x_channel.bin_edges, self.y_channel.bin_edges], mode="simple")
+        compounds = self.get_compound_types()
+        self.output_stems = (
+            channel_stem(self.x_axis, self.ref_type, self.x_channel.obs_type, compounds),
+            channel_stem(self.y_axis, self.ref_type, self.y_channel.obs_type, compounds),
+        )
         self.mark_configured()
 
     def _build_channel(self, axis_config: DistanceSpec | AngleSpec):
@@ -213,73 +226,25 @@ class CDFAnalysis(BaseAnalysis):
 
         x_centers = 0.5 * (self.hist.bin_edges[0][1:] + self.hist.bin_edges[0][:-1])
         y_centers = 0.5 * (self.hist.bin_edges[1][1:] + self.hist.bin_edges[1][:-1])
-        joint_rows = [
-            [x_center, y_center, self.hist.counts[ix, iy]]
-            for ix, x_center in enumerate(x_centers)
-            for iy, y_center in enumerate(y_centers)
-        ]
+        x_stem, y_stem = self.output_stems
+        x_header, y_header = self.x_channel.output_name, self.y_channel.output_name
+        headers = [x_header, y_header] if x_header != y_header else [f"x_{x_header}", f"y_{y_header}"]
+        console.key_value("CDF tuple mode", self.tuple_mode)
+        joint_path = write_table(
+            f"cdf_2_{x_stem}_{y_stem}.csv",
+            [*headers, "P"],
+            ((x, y, self.hist.counts[ix, iy])
+             for ix, x in enumerate(x_centers) for iy, y in enumerate(y_centers)),
+        )
+        console.success(f"Saved joint CDF results to {joint_path.name}")
 
-        joint_filename = build_output_filename(
-            "cdf_joint",
-            [self._axis_filename_part("x", self.x_axis, self.x_channel), self._axis_filename_part("y", self.y_axis, self.y_channel)],
-        )
-        write_table(
-            joint_filename,
-            headers=[self.x_channel.output_name, self.y_channel.output_name, "P"],
-            data=joint_rows,
-            comment_lines=[f"tuple_mode={self.tuple_mode}"],
-        )
-        console.success(f"Saved joint CDF results to {joint_filename}")
-
-        x_marginal = self.hist.counts.sum(axis=1)
-        y_marginal = self.hist.counts.sum(axis=0)
-        x_filename = build_output_filename("cdf_x", [self._axis_filename_part("x", self.x_axis, self.x_channel)])
-        y_filename = build_output_filename("cdf_y", [self._axis_filename_part("y", self.y_axis, self.y_channel)])
-        write_table(
-            x_filename,
-            headers=[self.x_channel.output_name, "P"],
-            data=[[x_center, x_marginal[index]] for index, x_center in enumerate(x_centers)],
-        )
-        console.success(f"Saved X-axis CDF marginal to {x_filename}")
-        write_table(
-            y_filename,
-            headers=[self.y_channel.output_name, "P"],
-            data=[[y_center, y_marginal[index]] for index, y_center in enumerate(y_centers)],
-        )
-        console.success(f"Saved Y-axis CDF marginal to {y_filename}")
-
-    def _axis_filename_part(self, axis_name, axis_config, channel):
-        if isinstance(axis_config, DistanceSpec):
-            return "_".join(
-                [
-                    axis_name,
-                    "dist",
-                    format_selection(axis_config.ref_labels, self.ref_type.formula),
-                    format_selection(axis_config.obs_labels, channel.obs_type.formula),
-                ]
-            )
-        return "_".join(
-            [
-                axis_name,
-                "angle",
-                format_selection(
-                    axis_config.ref_base_labels,
-                    self.ref_type.formula if axis_config.ref_base_source == "r" else channel.obs_type.formula,
-                ),
-                format_selection(
-                    axis_config.ref_tip_labels,
-                    self.ref_type.formula if axis_config.ref_tip_source == "r" else channel.obs_type.formula,
-                ),
-                format_selection(
-                    axis_config.obs_base_labels,
-                    channel.obs_type.formula if axis_config.obs_base_source == "o" else self.ref_type.formula,
-                ),
-                format_selection(
-                    axis_config.obs_tip_labels,
-                    channel.obs_type.formula if axis_config.obs_tip_source == "o" else self.ref_type.formula,
-                ),
-            ]
-        )
+        tails = ("_x", "_y") if x_stem == y_stem else ("", "")
+        for stem, header, centers, axis, tail in (
+            (x_stem, x_header, x_centers, 1, tails[0]), (y_stem, y_header, y_centers, 0, tails[1]),
+        ):
+            path = resolve_output_path(f"{stem}.csv", tail=tail)
+            write_table(path, [header, "P"], zip(centers, self.hist.counts.sum(axis=axis)), prepared=True)
+            console.success(f"Saved CDF marginal to {path.name}")
 
     def _channels(self):
         if self.x_channel is self.y_channel:

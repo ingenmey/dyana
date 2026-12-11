@@ -32,11 +32,6 @@ DEFAULT_APP_CONFIG = {
 }
 
 
-def default_config_path() -> Path:
-    """Return the conventional repo-root config path used during source-tree runs."""
-    return Path(__file__).resolve().parents[1] / "config.json"
-
-
 def normalize_bond_distance_overrides(raw_overrides) -> dict[str, float]:
     """Normalize optional pair-specific absolute bond cutoffs from config JSON."""
     if not isinstance(raw_overrides, dict):
@@ -78,7 +73,7 @@ def load_app_config(config_path: str | Path | None = None) -> dict:
     """Load optional JSON config overrides on top of built-in application defaults."""
     config = dict(DEFAULT_APP_CONFIG)
     config["BOND_DISTANCE_OVERRIDES"] = dict(DEFAULT_APP_CONFIG["BOND_DISTANCE_OVERRIDES"])
-    path = Path(config_path) if config_path is not None else default_config_path()
+    path = Path(config_path) if config_path is not None else Path(__file__).with_name("config.json")
 
     try:
         with open(path, "r", encoding="utf-8") as fin:
